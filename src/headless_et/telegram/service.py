@@ -173,7 +173,8 @@ class TelegramExpenseService:
             await self._bot.edit_message_text(
                 chat_id,
                 bot_msg_id,
-                f"No pude registrar el gasto en el libro. Puedes reintentar.\n\n{draft_summary(draft)}",
+                "No pude registrar el gasto en el libro. Puedes reintentar.\n\n"
+                + draft_summary(draft),
                 reply_markup=confirm_keyboard(draft.draft_id),
             )
             return
