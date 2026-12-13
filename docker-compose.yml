@@ -1,0 +1,93 @@
+# Entorno local: Firefly III (ledger) + PostgreSQL + Redis + API (FastAPI).
+# Los puertos se publican solo en 127.0.0.1; en el servidor, el acceso a Firefly
+# irá por la red privada (Tailscale), nunca expuesto a internet.
+
+x-firefly-env: &firefly-env
+  APP_ENV: production
+  APP_KEY: ${FIREFLY_APP_KEY:?define FIREFLY_APP_KEY en .env (32 caracteres)}
+  APP_URL: ${FIREFLY_APP_URL:-http://localhost:8080}
+  SITE_OWNER: ${FIREFLY_SITE_OWNER:-owner@example.com}
+  TZ: ${TZ:-America/Lima}
+  DEFAULT_LANGUAGE: ${FIREFLY_LANGUAGE:-es_ES}
+  TRUSTED_PROXIES: "**"
+  DB_CONNECTION: pgsql
+  DB_HOST: db
+  DB_PORT: "5432"
+  DB_DATABASE: ${POSTGRES_DB:-firefly}
+  DB_USERNAME: ${POSTGRES_USER:-firefly}
+  DB_PASSWORD: ${POSTGRES_PASSWORD:?define POSTGRES_PASSWORD en .env}
+  STATIC_CRON_TOKEN: ${FIREFLY_CRON_TOKEN:?define FIREFLY_CRON_TOKEN en .env (32 caracteres)}
+
+services:
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-firefly}
+      POSTGRES_USER: ${POSTGRES_USER:-firefly}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?define POSTGRES_PASSWORD en .env}
+    volumes:
+      - db_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  firefly:
+    image: fireflyiii/core:${FIREFLY_VERSION:-latest}
+    restart: unless-stopped
+    stop_signal: SIGINT
+    environment: *firefly-env
+    volumes:
+      - firefly_upload:/var/www/html/storage/upload
+    ports:
+      - "127.0.0.1:${FIREFLY_PORT:-8080}:8080"
+    depends_on:
+      db:
+        condition: service_healthy
+
+  # Dispara las tareas programadas de Firefly (recurrencias, reglas automáticas).
+  firefly-cron:
+    image: alpine:3
+    restart: unless-stopped
+    init: true
+    environment:
+      STATIC_CRON_TOKEN: ${FIREFLY_CRON_TOKEN}
+    command: >
+      sh -c "echo \"0 3 * * * wget -qO- http://firefly:8080/api/v1/cron/$$STATIC_CRON_TOKEN; echo\"
+      | crontab - && exec crond -f -L /dev/stdout"
+    depends_on:
+      - firefly
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  api:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      FIREFLY_URL: http://firefly:8080
+      REDIS_URL: redis://redis:6379/0
+    ports:
+      - "127.0.0.1:${API_PORT:-8000}:8000"
+    depends_on:
+      redis:
+        condition: service_healthy
+      firefly:
+        condition: service_started
+
+volumes:
+  db_data:
+  firefly_upload:
+  redis_data:
