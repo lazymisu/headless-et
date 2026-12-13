@@ -16,8 +16,10 @@ Flujo: mensaje de texto → parser determinista → borrador en Redis → botone
 
 `headless_et.main` monta el router y crea el servicio en el `lifespan` (ver
 `wiring.py`) solo si `TELEGRAM_BOT_TOKEN` y `TELEGRAM_WEBHOOK_SECRET` están definidos.
-El ledger es `FireflyHttpLedger`, un adaptador mínimo; se puede cambiar por el
-cliente compartido de `headless_et.firefly` mientras cumpla `LedgerWriter`.
+El ledger es `FireflyLedgerWriter`, que usa el cliente compartido de
+`headless_et.firefly` (create-or-enrich). Si el gasto ya existe (por ejemplo, desde el
+correo de la tarjeta) se enriquece con la evidencia de Telegram; si hay varios
+candidatos parecidos, el bot pregunta «¿Es alguno de estos o es un gasto nuevo?».
 
 Registrar el webhook (una vez):
 

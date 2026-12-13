@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 
 from headless_et.telegram.bot_api import BotApi
 from headless_et.telegram.drafts import DraftStore
-from headless_et.telegram.ledger import LedgerWriter
+from headless_et.telegram.ledger import LedgerWriter, WriteOutcome
 from headless_et.telegram.models import ExpenseDraft
 from headless_et.telegram.parser import ParseError, parse_expense
 from headless_et.telegram.settings import TelegramSettings
@@ -20,6 +20,17 @@ log = logging.getLogger(__name__)
 
 CONFIRM = "ok"
 CANCEL = "no"
+AS_NEW = "new"
+IS_EXISTING = "is"
+
+_DONE_TEXT = {
+    WriteOutcome.CREATED: "Registrado ✅ (#{id})",
+    WriteOutcome.ENRICHED: "Ya estaba en el libro (#{id}). Le añadí tu mensaje como evidencia ✅",
+    WriteOutcome.UNCHANGED: "Ya estaba registrado (#{id}) ✅",
+    WriteOutcome.DUPLICATE: (
+        "Firefly ya tiene un gasto idéntico (misma descripción, monto y fecha). No registré otro."
+    ),
+}
 
 HELP_TEXT = (
     "Escríbeme un gasto así: «almuerzo 25.50», «taxi S/ 18 ayer» o «uber $12 03/12». "
@@ -47,6 +58,22 @@ def confirm_keyboard(draft_id: str) -> dict:
                 {"text": "✅ Registrar", "callback_data": f"{CONFIRM}:{draft_id}"},
                 {"text": "✖️ Cancelar", "callback_data": f"{CANCEL}:{draft_id}"},
             ]
+        ]
+    }
+
+
+def candidates_keyboard(draft: ExpenseDraft) -> dict:
+    picks = [
+        {"text": f"Es el {i + 1}", "callback_data": f"{IS_EXISTING}:{draft.draft_id}:{i}"}
+        for i in range(len(draft.candidates))
+    ]
+    return {
+        "inline_keyboard": [
+            picks,
+            [
+                {"text": "🆕 Es nuevo", "callback_data": f"{AS_NEW}:{draft.draft_id}"},
+                {"text": "✖️ Cancelar", "callback_data": f"{CANCEL}:{draft.draft_id}"},
+            ],
         ]
     }
 
@@ -134,7 +161,8 @@ class TelegramExpenseService:
         if not self._allowed(chat_id):
             await self._bot.answer_callback_query(cq_id)
             return
-        action, _, draft_id = (cq.get("data") or "").partition(":")
+        action, _, rest = (cq.get("data") or "").partition(":")
+        draft_id, _, arg = rest.partition(":")
         bot_msg_id = msg.get("message_id")
 
         if action == CANCEL:
@@ -144,7 +172,7 @@ class TelegramExpenseService:
                 chat_id, bot_msg_id, "Borrador descartado. No registré nada."
             )
             return
-        if action != CONFIRM:
+        if action not in (CONFIRM, AS_NEW, IS_EXISTING):
             await self._bot.answer_callback_query(cq_id)
             return
 
@@ -161,7 +189,12 @@ class TelegramExpenseService:
             return
 
         try:
-            tx_id = await self._ledger.create_expense(draft)
+            if action == AS_NEW:
+                result = await self._ledger.record_as_new(draft)
+            elif action == IS_EXISTING:
+                result = await self._ledger.record_into(draft, draft.candidates[int(arg)])
+            else:
+                result = await self._ledger.record(draft)
         except Exception:
             log.exception("ledger write failed for %s", draft.external_id)
             await self._drafts.restore(draft)
@@ -175,7 +208,23 @@ class TelegramExpenseService:
             )
             return
 
-        await self._bot.answer_callback_query(cq_id, "Registrado")
+        if result.outcome is WriteOutcome.AMBIGUOUS:
+            draft = draft.model_copy(update={"candidates": result.candidates})
+            await self._drafts.save(draft)
+            await self._bot.answer_callback_query(cq_id, "¿Ya estaba registrado?")
+            lines = "\n".join(f"{i + 1}) {c.label}" for i, c in enumerate(draft.candidates))
+            await self._bot.edit_message_text(
+                chat_id,
+                bot_msg_id,
+                f"{draft_summary(draft)}\n\nEncontré movimientos parecidos que ya están en el "
+                f"libro:\n{lines}\n\n¿Es alguno de estos o es un gasto nuevo?",
+                reply_markup=candidates_keyboard(draft),
+            )
+            return
+
+        await self._bot.answer_callback_query(cq_id, "Listo")
         await self._bot.edit_message_text(
-            chat_id, bot_msg_id, f"Registrado ✅ (#{tx_id})\n\n{draft_summary(draft)}"
+            chat_id,
+            bot_msg_id,
+            f"{_DONE_TEXT[result.outcome].format(id=result.tx_id)}\n\n" + draft_summary(draft),
         )

@@ -7,6 +7,8 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from headless_et.telegram.drafts import DraftStore
+from headless_et.telegram.ledger import WriteOutcome, WriteResult
+from headless_et.telegram.models import Candidate
 from headless_et.telegram.router import build_telegram_router
 from headless_et.telegram.service import TelegramExpenseService
 from headless_et.telegram.settings import TelegramSettings
@@ -38,15 +40,36 @@ class FakeBot:
 
 
 class FakeLedger:
+    """Records writes; can fail or report ambiguity on demand."""
+
     def __init__(self, fail_times=0):
         self.written = {}
         self.fail_times = fail_times
+        self.ambiguous_with: list[Candidate] = []
+        self.enriched: list[tuple[str, str]] = []
 
-    async def create_expense(self, draft):
+    def _maybe_fail(self):
         if self.fail_times:
             self.fail_times -= 1
             raise RuntimeError("firefly down")
-        return self.written.setdefault(draft.external_id, (str(len(self.written) + 1), draft))[0]
+
+    async def record(self, draft):
+        self._maybe_fail()
+        if self.ambiguous_with:
+            return WriteResult(WriteOutcome.AMBIGUOUS, candidates=self.ambiguous_with)
+        return await self.record_as_new(draft)
+
+    async def record_as_new(self, draft):
+        self._maybe_fail()
+        if draft.external_id in self.written:
+            return WriteResult(WriteOutcome.UNCHANGED, tx_id=self.written[draft.external_id][0])
+        self.written[draft.external_id] = (str(len(self.written) + 1), draft)
+        return WriteResult(WriteOutcome.CREATED, tx_id=self.written[draft.external_id][0])
+
+    async def record_into(self, draft, candidate):
+        self._maybe_fail()
+        self.enriched.append((candidate.group_id, draft.external_id))
+        return WriteResult(WriteOutcome.ENRICHED, tx_id=candidate.group_id)
 
 
 @pytest.fixture
@@ -173,3 +196,38 @@ def test_retried_update_is_processed_once(env):
     post({"update_id": 5000, **text_msg("taxi 10")})
     post({"update_id": 5000, **text_msg("taxi 10")})
     assert len(bot.sent) == 1
+
+
+def buttons(bot):
+    markup = (bot.edits[-1] if bot.edits else bot.sent[-1])["reply_markup"]
+    return [b["callback_data"] for row in markup["inline_keyboard"] for b in row]
+
+
+def test_ambiguous_asks_and_enriches_chosen_candidate(env):
+    post, bot, ledger = env
+    ledger.ambiguous_with = [
+        Candidate(group_id="10", journal_id="11", label="12/12 · CABIFY · PEN 18.00"),
+        Candidate(group_id="20", journal_id="21", label="13/12 · (no name) · PEN 18.00"),
+    ]
+    post(text_msg("taxi 18", message_id=5))
+    post(tap(draft_button(bot)))
+    assert ledger.written == {}
+    assert "¿Es alguno de estos" in bot.edits[-1]["text"]
+    assert "1) 12/12 · CABIFY" in bot.edits[-1]["text"]
+
+    pick_first = buttons(bot)[0]
+    post(tap(pick_first))
+    assert ledger.enriched == [("10", f"telegram:{CHAT}:5")]
+    assert bot.edits[-1]["text"].startswith("Ya estaba en el libro (#10)")
+
+
+def test_ambiguous_then_new_creates(env):
+    post, bot, ledger = env
+    ledger.ambiguous_with = [Candidate(group_id="10", journal_id="11", label="x")]
+    post(text_msg("taxi 18"))
+    post(tap(draft_button(bot)))
+    new = next(b for b in buttons(bot) if b.startswith("new:"))
+    post(tap(new))
+    assert len(ledger.written) == 1
+    assert ledger.enriched == []
+    assert bot.edits[-1]["text"].startswith("Registrado ✅")

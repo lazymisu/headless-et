@@ -8,9 +8,16 @@ Mount in the FastAPI app with::
 See ``src/headless_et/telegram/README.md`` for the flow and the env vars it reads.
 """
 
-from headless_et.telegram.ledger import LedgerWriter
+from headless_et.telegram.ledger import LedgerWriter, WriteOutcome, WriteResult
 from headless_et.telegram.models import ExpenseDraft
 from headless_et.telegram.router import build_telegram_router
 from headless_et.telegram.settings import TelegramSettings
 
-__all__ = ["ExpenseDraft", "LedgerWriter", "TelegramSettings", "build_telegram_router"]
+__all__ = [
+    "ExpenseDraft",
+    "LedgerWriter",
+    "TelegramSettings",
+    "WriteOutcome",
+    "WriteResult",
+    "build_telegram_router",
+]

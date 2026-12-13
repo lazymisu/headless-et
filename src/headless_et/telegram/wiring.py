@@ -9,9 +9,10 @@ import httpx
 from redis.asyncio import Redis
 
 from headless_et.config import Settings
+from headless_et.firefly import FireflyClient, Ledger
 from headless_et.telegram.bot_api import HttpBotApi
 from headless_et.telegram.drafts import DraftStore
-from headless_et.telegram.ledger import FireflyHttpLedger
+from headless_et.telegram.ledger import FireflyLedgerWriter
 from headless_et.telegram.service import TelegramExpenseService
 from headless_et.telegram.settings import TelegramSettings
 
@@ -22,19 +23,15 @@ async def telegram_service(settings: Settings) -> AsyncIterator[TelegramExpenseS
     redis = Redis.from_url(settings.redis_url)
     async with (
         httpx.AsyncClient(timeout=10) as tg_http,
-        httpx.AsyncClient(
-            base_url=settings.firefly_url,
-            headers={"Authorization": f"Bearer {settings.firefly_token}"},
-            timeout=15,
-        ) as firefly_http,
+        FireflyClient(settings.firefly_url, settings.firefly_token) as firefly,
     ):
         try:
             yield TelegramExpenseService(
                 settings=tg,
                 bot=HttpBotApi(tg_http, tg.bot_token),
                 drafts=DraftStore(redis, ttl_seconds=tg.draft_ttl_seconds),
-                ledger=FireflyHttpLedger(
-                    firefly_http, source_account_id=settings.firefly_source_account_id
+                ledger=FireflyLedgerWriter(
+                    Ledger(firefly), source_account_id=settings.firefly_source_account_id
                 ),
             )
         finally:

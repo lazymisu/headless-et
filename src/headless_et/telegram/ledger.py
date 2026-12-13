@@ -1,80 +1,133 @@
-"""The only thing this module needs from the ledger: write one confirmed expense.
-
-The shared Firefly client (``headless_et.firefly``) should implement this protocol,
-or be wrapped by a tiny adapter. Until then ``FireflyHttpLedger`` talks to the
-Firefly III API directly so the flow works end to end.
-"""
+"""What the Telegram flow needs from the ledger, on top of the shared Firefly client."""
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
+from enum import StrEnum
 from typing import Protocol
 
-import httpx
+from headless_et.firefly import (
+    FireflyDuplicateError,
+    Ledger,
+    Match,
+    MatchReason,
+    NewTransaction,
+    Outcome,
+    Result,
+    TransactionType,
+)
+from headless_et.telegram.models import Candidate, ExpenseDraft
 
-from headless_et.telegram.models import ExpenseDraft
+
+class WriteOutcome(StrEnum):
+    CREATED = "created"
+    ENRICHED = "enriched"
+    """It was already in the ledger (e.g. from a card email); the Telegram evidence was added."""
+    UNCHANGED = "unchanged"
+    AMBIGUOUS = "ambiguous"
+    """Nothing written: the user must say whether it is one of ``candidates`` or a new one."""
+    DUPLICATE = "duplicate"
+    """Firefly refused it as an exact duplicate (same description, amount and date)."""
+
+
+@dataclass(frozen=True)
+class WriteResult:
+    outcome: WriteOutcome
+    tx_id: str | None = None
+    candidates: list[Candidate] = field(default_factory=list)
 
 
 class LedgerWriter(Protocol):
-    async def create_expense(self, draft: ExpenseDraft) -> str:
-        """Persist the expense and return the ledger's transaction id.
+    async def record(self, draft: ExpenseDraft) -> WriteResult:
+        """Create the expense, or enrich the existing copy, or report ambiguity."""
+        ...
 
-        Must be idempotent on ``draft.external_id``: if a transaction with that
-        external id already exists, return its id instead of creating another.
-        """
+    async def record_as_new(self, draft: ExpenseDraft) -> WriteResult:
+        """The user said it is a new movement: create it without matching."""
+        ...
+
+    async def record_into(self, draft: ExpenseDraft, candidate: Candidate) -> WriteResult:
+        """The user said it is ``candidate``: add the Telegram evidence to it."""
         ...
 
 
-class FireflyHttpLedger:
-    """Minimal Firefly III adapter. Replace with the shared client once it lands."""
+def to_new_transaction(draft: ExpenseDraft, *, source_account_id: str | None) -> NewTransaction:
+    # No merchant or destination: what the user types ("almuerzo", "taxi") is a description,
+    # not an expense account. Firefly files it under "(no name)", which a later card email
+    # can fill in through enrichment.
+    return NewTransaction(
+        type=TransactionType.WITHDRAWAL,
+        date=draft.date,
+        amount=draft.amount,
+        description=draft.description,
+        currency_code=draft.currency,
+        source_id=source_account_id or None,
+        tags=draft.tags,
+        notes=f"Telegram: {draft.source_text}",
+        external_id=draft.external_id,
+    )
 
-    def __init__(
-        self,
-        client: httpx.AsyncClient,
-        *,
-        source_account_id: str,
-        default_destination_name: str = "Gastos varios",
-    ) -> None:
-        self._client = client  # base_url=FIREFLY_URL, Authorization: Bearer <token>
+
+def _candidate(match: Match) -> Candidate:
+    s = match.split
+    return Candidate(
+        group_id=match.group.id,
+        journal_id=s.transaction_journal_id,
+        label=(
+            f"{s.date.strftime('%d/%m')} · {s.counterparty or s.description} · "
+            f"{s.currency_code or ''} {s.amount:,.2f}"
+        ).replace("  ", " "),
+    )
+
+
+def _result(result: Result) -> WriteResult:
+    if result.outcome is Outcome.AMBIGUOUS:
+        return WriteResult(
+            WriteOutcome.AMBIGUOUS, candidates=[_candidate(m) for m in result.candidates[:3]]
+        )
+    assert result.group is not None
+    return WriteResult(WriteOutcome(result.outcome.value), tx_id=result.group.id)
+
+
+class FireflyLedgerWriter:
+    """Adapter from the Telegram flow to :class:`headless_et.firefly.Ledger`."""
+
+    def __init__(self, ledger: Ledger, *, source_account_id: str | None = None) -> None:
+        self._ledger = ledger
         self._source_account_id = source_account_id
-        self._default_destination_name = default_destination_name
 
-    async def _find_by_external_id(self, external_id: str) -> str | None:
-        resp = await self._client.get(
-            "/api/v1/search/transactions",
-            params={"query": f'external_id_is:"{external_id}"', "limit": 1},
-            headers={"Accept": "application/vnd.api+json"},
-        )
-        resp.raise_for_status()
-        data = resp.json().get("data") or []
-        return str(data[0]["id"]) if data else None
+    def _tx(self, draft: ExpenseDraft) -> NewTransaction:
+        return to_new_transaction(draft, source_account_id=self._source_account_id)
 
-    async def create_expense(self, draft: ExpenseDraft) -> str:
-        existing = await self._find_by_external_id(draft.external_id)
-        if existing:
-            return existing
-        payload = {
-            "error_if_duplicate_hash": True,
-            "apply_rules": True,
-            "fire_webhooks": True,
-            "transactions": [
-                {
-                    "type": "withdrawal",
-                    "date": draft.date.isoformat(),
-                    "amount": str(draft.amount),
-                    "currency_code": draft.currency,
-                    "description": draft.description,
-                    "source_id": self._source_account_id,
-                    "destination_name": self._default_destination_name,
-                    "external_id": draft.external_id,
-                    "tags": draft.tags,
-                    "notes": f"Telegram: {draft.source_text}",
-                }
-            ],
-        }
-        resp = await self._client.post(
-            "/api/v1/transactions",
-            json=payload,
-            headers={"Accept": "application/vnd.api+json"},
+    async def record(self, draft: ExpenseDraft) -> WriteResult:
+        tx = self._tx(draft)
+        # Idempotency first: this exact Telegram message was already written.
+        for group in await self._ledger.client.find_by_external_id(tx.external_id or ""):
+            return WriteResult(WriteOutcome.UNCHANGED, tx_id=group.id)
+
+        # Match without our external_id: the shared matcher treats two different external ids
+        # as two different charges, which would hide the card-email copy of this same expense.
+        matches = await self._ledger.find_matches(tx.model_copy(update={"external_id": None}))
+        choice = self._ledger.choose(matches)
+        try:
+            if isinstance(choice, list):
+                return _result(Result(Outcome.AMBIGUOUS, candidates=choice))
+            if choice is None:
+                return _result(await self._ledger.create(tx))
+            return _result(await self._ledger.enrich(choice, tx))
+        except FireflyDuplicateError:
+            return WriteResult(WriteOutcome.DUPLICATE)
+
+    async def record_as_new(self, draft: ExpenseDraft) -> WriteResult:
+        try:
+            return _result(await self._ledger.create(self._tx(draft)))
+        except FireflyDuplicateError:
+            return WriteResult(WriteOutcome.DUPLICATE)
+
+    async def record_into(self, draft: ExpenseDraft, candidate: Candidate) -> WriteResult:
+        group = await self._ledger.client.get_transaction(candidate.group_id)
+        split = next(
+            s for s in group.transactions if s.transaction_journal_id == candidate.journal_id
         )
-        resp.raise_for_status()
-        return str(resp.json()["data"]["id"])
+        match = Match(group, split, MatchReason.HEURISTIC, score=1.0)
+        return _result(await self._ledger.enrich(match, self._tx(draft)))

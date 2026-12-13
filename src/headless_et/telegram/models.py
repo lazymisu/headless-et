@@ -6,6 +6,14 @@ from decimal import Decimal
 from pydantic import BaseModel, Field
 
 
+class Candidate(BaseModel):
+    """An existing ledger movement that may be the same expense the user just typed."""
+
+    group_id: str
+    journal_id: str
+    label: str
+
+
 class ExpenseDraft(BaseModel):
     """A parsed, not-yet-confirmed expense. Lives in Redis until confirmed or expired."""
 
@@ -17,6 +25,7 @@ class ExpenseDraft(BaseModel):
     description: str
     date: date
     source_text: str
+    candidates: list[Candidate] = Field(default_factory=list)
 
     @property
     def external_id(self) -> str:
