@@ -19,12 +19,8 @@ class FakeBot:
     def __init__(self):
         self.sent, self.edits, self.answers = [], [], []
 
-    async def send_message(
-        self, chat_id, text, *, reply_markup=None, reply_to_message_id=None
-    ):
-        self.sent.append(
-            {"chat_id": chat_id, "text": text, "reply_markup": reply_markup}
-        )
+    async def send_message(self, chat_id, text, *, reply_markup=None, reply_to_message_id=None):
+        self.sent.append({"chat_id": chat_id, "text": text, "reply_markup": reply_markup})
         return {"message_id": 900 + len(self.sent)}
 
     async def edit_message_text(self, chat_id, message_id, text, *, reply_markup=None):
@@ -50,9 +46,7 @@ class FakeLedger:
         if self.fail_times:
             self.fail_times -= 1
             raise RuntimeError("firefly down")
-        return self.written.setdefault(
-            draft.external_id, (str(len(self.written) + 1), draft)
-        )[0]
+        return self.written.setdefault(draft.external_id, (str(len(self.written) + 1), draft))[0]
 
 
 @pytest.fixture
@@ -70,7 +64,7 @@ def env():
         today=lambda: date(2026, 12, 13),
     )
     app = FastAPI()
-    app.include_router(build_telegram_router(service, webhook_secret=SECRET))
+    app.include_router(build_telegram_router(webhook_secret=SECRET, service=service))
     client = TestClient(app)
     counter = iter(range(1, 10_000))
 

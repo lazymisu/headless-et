@@ -1,10 +1,13 @@
 from __future__ import annotations
 
-import os
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from headless_et.config import Settings
 
 
-def _int_set(raw: str) -> frozenset[int]:
+def parse_chat_ids(raw: str) -> frozenset[int]:
     return frozenset(int(x) for x in raw.replace(" ", "").split(",") if x)
 
 
@@ -18,15 +21,12 @@ class TelegramSettings:
     draft_ttl_seconds: int = 60 * 60 * 24
 
     @classmethod
-    def from_env(cls) -> TelegramSettings:
-        """Read settings from the process env. No config files are touched here."""
+    def from_settings(cls, s: Settings) -> TelegramSettings:
         return cls(
-            bot_token=os.environ["TELEGRAM_BOT_TOKEN"],
-            webhook_secret=os.environ["TELEGRAM_WEBHOOK_SECRET"],
-            allowed_chat_ids=_int_set(os.environ.get("TELEGRAM_ALLOWED_CHAT_IDS", "")),
-            default_currency=os.environ.get("DEFAULT_CURRENCY", "PEN"),
-            timezone=os.environ.get("TZ_USER", "America/Lima"),
-            draft_ttl_seconds=int(
-                os.environ.get("TELEGRAM_DRAFT_TTL_SECONDS", "86400")
-            ),
+            bot_token=s.telegram_bot_token,
+            webhook_secret=s.telegram_webhook_secret,
+            allowed_chat_ids=parse_chat_ids(s.telegram_allowed_chat_ids),
+            default_currency=s.default_currency,
+            timezone=s.tz,
+            draft_ttl_seconds=s.telegram_draft_ttl_seconds,
         )

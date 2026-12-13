@@ -14,22 +14,10 @@ Flujo: mensaje de texto → parser determinista → borrador en Redis → botone
 
 ## Montaje
 
-```python
-from headless_et.telegram import TelegramSettings, build_telegram_router
-from headless_et.telegram.bot_api import HttpBotApi
-from headless_et.telegram.drafts import DraftStore
-from headless_et.telegram.ledger import FireflyHttpLedger  # o el cliente compartido
-from headless_et.telegram.service import TelegramExpenseService
-
-s = TelegramSettings.from_env()
-service = TelegramExpenseService(
-    settings=s,
-    bot=HttpBotApi(http, s.bot_token),
-    drafts=DraftStore(redis, ttl_seconds=s.draft_ttl_seconds),
-    ledger=FireflyHttpLedger(firefly_http, source_account_id=...),
-)
-app.include_router(build_telegram_router(service, webhook_secret=s.webhook_secret))
-```
+`headless_et.main` monta el router y crea el servicio en el `lifespan` (ver
+`wiring.py`) solo si `TELEGRAM_BOT_TOKEN` y `TELEGRAM_WEBHOOK_SECRET` están definidos.
+El ledger es `FireflyHttpLedger`, un adaptador mínimo; se puede cambiar por el
+cliente compartido de `headless_et.firefly` mientras cumpla `LedgerWriter`.
 
 Registrar el webhook (una vez):
 
@@ -42,11 +30,6 @@ curl "https://api.telegram.org/bot$TELEGRAM_BOT_TOKEN/setWebhook" \
 
 ## Variables de entorno
 
-| Variable | Uso |
-|---|---|
-| `TELEGRAM_BOT_TOKEN` | token de BotFather |
-| `TELEGRAM_WEBHOOK_SECRET` | secreto del header del webhook |
-| `TELEGRAM_ALLOWED_CHAT_IDS` | ids separados por comas |
-| `DEFAULT_CURRENCY` | moneda si el texto no la dice (por defecto `PEN`) |
-| `TZ_USER` | zona horaria para «hoy/ayer» (por defecto `America/Lima`) |
-| `TELEGRAM_DRAFT_TTL_SECONDS` | vida del borrador (por defecto 86400) |
+Ver `.env.example`: `TELEGRAM_BOT_TOKEN`, `TELEGRAM_WEBHOOK_SECRET`,
+`TELEGRAM_ALLOWED_CHAT_IDS` (vacío = nadie puede escribir), `TELEGRAM_DRAFT_TTL_SECONDS`,
+`FIREFLY_SOURCE_ACCOUNT_ID`, `DEFAULT_CURRENCY` (por defecto `PEN`) y `TZ` para «hoy/ayer».

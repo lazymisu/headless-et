@@ -14,9 +14,11 @@ log = logging.getLogger(__name__)
 
 
 def build_telegram_router(
-    service: TelegramExpenseService, *, webhook_secret: str
+    *, webhook_secret: str, service: TelegramExpenseService | None = None
 ) -> APIRouter:
     """Router exposing ``POST /telegram/webhook``.
+
+    ``service`` defaults to ``app.state.telegram_service``, set up in the app lifespan.
 
     Register the webhook with ``secret_token=<webhook_secret>``; Telegram then sends it
     in ``X-Telegram-Bot-Api-Secret-Token`` and anything without it gets a 401.
@@ -35,13 +37,12 @@ def build_telegram_router(
         ):
             raise HTTPException(status_code=401)
         update = await request.json()
+        svc = service or request.app.state.telegram_service
         try:
-            await service.handle_update(update)
+            await svc.handle_update(update)
         except Exception:
             # Answer 200 anyway: a 5xx makes Telegram retry the same update forever.
-            log.exception(
-                "failed to handle telegram update %s", update.get("update_id")
-            )
+            log.exception("failed to handle telegram update %s", update.get("update_id"))
         return {"ok": True}
 
     return router

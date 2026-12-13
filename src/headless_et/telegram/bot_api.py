@@ -44,9 +44,7 @@ class HttpBotApi:
             raise RuntimeError(f"Telegram {method} failed: {body.get('description')}")
         return body.get("result") or {}
 
-    async def send_message(
-        self, chat_id, text, *, reply_markup=None, reply_to_message_id=None
-    ):
+    async def send_message(self, chat_id, text, *, reply_markup=None, reply_to_message_id=None):
         payload: dict[str, Any] = {"chat_id": chat_id, "text": text}
         if reply_markup:
             payload["reply_markup"] = reply_markup

@@ -38,6 +38,4 @@ class DraftStore:
 
     async def first_time_seen(self, update_id: int) -> bool:
         """Telegram retries webhooks; process each update_id once (kept 1 day)."""
-        return bool(
-            await self._redis.set(_UPDATE_KEY.format(update_id), 1, nx=True, ex=86400)
-        )
+        return bool(await self._redis.set(_UPDATE_KEY.format(update_id), 1, nx=True, ex=86400))

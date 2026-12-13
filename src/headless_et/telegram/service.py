@@ -152,9 +152,7 @@ class TelegramExpenseService:
         if draft is None or draft.chat_id != chat_id:
             if draft is not None:
                 await self._drafts.restore(draft)
-            await self._bot.answer_callback_query(
-                cq_id, "Este borrador ya no está disponible"
-            )
+            await self._bot.answer_callback_query(cq_id, "Este borrador ya no está disponible")
             await self._bot.edit_message_text(
                 chat_id,
                 bot_msg_id,
@@ -167,9 +165,7 @@ class TelegramExpenseService:
         except Exception:
             log.exception("ledger write failed for %s", draft.external_id)
             await self._drafts.restore(draft)
-            await self._bot.answer_callback_query(
-                cq_id, "No pude registrarlo, intenta de nuevo"
-            )
+            await self._bot.answer_callback_query(cq_id, "No pude registrarlo, intenta de nuevo")
             await self._bot.edit_message_text(
                 chat_id,
                 bot_msg_id,

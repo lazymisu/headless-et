@@ -33,9 +33,7 @@ def run(existing: list):
         async with httpx.AsyncClient(
             base_url="http://ff", transport=httpx.MockTransport(handler)
         ) as c:
-            return await FireflyHttpLedger(c, source_account_id="1").create_expense(
-                DRAFT
-            )
+            return await FireflyHttpLedger(c, source_account_id="1").create_expense(DRAFT)
 
     return asyncio.run(go()), calls
 
@@ -45,11 +43,7 @@ def test_creates_withdrawal_with_evidence():
     assert tx_id == "321"
     body = json.loads(calls[-1].content)
     tx = body["transactions"][0]
-    assert (
-        tx["type"] == "withdrawal"
-        and tx["amount"] == "18.00"
-        and tx["currency_code"] == "PEN"
-    )
+    assert tx["type"] == "withdrawal" and tx["amount"] == "18.00" and tx["currency_code"] == "PEN"
     assert tx["external_id"] == "telegram:1:7" and tx["tags"] == ["telegram"]
     assert tx["date"] == "2026-12-12"
 

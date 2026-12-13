@@ -144,6 +144,4 @@ def parse_expense(text: str, *, today: date, default_currency: str) -> ParsedExp
     if not description:
         raise ParseError("falta la descripción")
 
-    return ParsedExpense(
-        amount=amount, currency=currency, description=description, date=when
-    )
+    return ParsedExpense(amount=amount, currency=currency, description=description, date=when)
