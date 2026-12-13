@@ -18,6 +18,8 @@ class FakeFirefly:
         self.uploads: dict[str, bytes] = {}
         self.links: list[dict[str, Any]] = []
         self.page_size = page_size
+        # Queued faults: each request pops one and raises it (exception) or answers it (status).
+        self.faults: list[Exception | int] = []
         self._next_id = 1
 
     # ---------------------------------------------------------------- seeding
@@ -73,6 +75,11 @@ class FakeFirefly:
 
     def handle(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
+        if self.faults:
+            fault = self.faults.pop(0)
+            if isinstance(fault, Exception):
+                raise fault
+            return httpx.Response(fault, text="Bad Gateway")
         path = request.url.path.removeprefix("/api/v1")
         params = request.url.params
         method = request.method
@@ -93,15 +100,25 @@ class FakeFirefly:
             return httpx.Response(200, json=self._page(ids, int(params.get("page", 1))))
 
         if method == "GET" and path == "/search/transactions":
-            match = re.fullmatch(r'external_id_is:"(.*)"', params["query"])
+            match = re.fullmatch(
+                r'(external_id_is|external_id_contains):"([^"\\]*)"', params["query"]
+            )
             assert match, f"unexpected query {params['query']}"
-            value = match.group(1).replace('\\"', '"').replace("\\\\", "\\")
+            operator, value = match.groups()
             ids = [
                 gid
                 for gid, g in self.groups.items()
-                if any(s["external_id"] == value for s in g["transactions"])
+                if any(
+                    s["external_id"] is not None
+                    and (
+                        s["external_id"] == value
+                        if operator == "external_id_is"
+                        else value in s["external_id"]
+                    )
+                    for s in g["transactions"]
+                )
             ]
-            return httpx.Response(200, json=self._page(ids, 1))
+            return httpx.Response(200, json=self._page(ids, int(params.get("page", 1))))
 
         if method == "POST" and path == "/transactions":
             body = json.loads(request.content)

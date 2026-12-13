@@ -6,6 +6,8 @@ surface as :class:`FireflyError` subclasses instead of raw HTTP responses.
 
 from __future__ import annotations
 
+import asyncio
+import re
 from collections.abc import AsyncIterator
 from datetime import date
 from types import TracebackType
@@ -33,6 +35,13 @@ class FireflyError(Exception):
         self.payload = payload
 
 
+class FireflyConnectionError(FireflyError):
+    """Firefly could not be reached, or dropped the connection, after all retries."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(0, message)
+
+
 class FireflyNotFoundError(FireflyError):
     pass
 
@@ -51,8 +60,39 @@ class FireflyDuplicateError(FireflyValidationError):
     """Firefly rejected the write because of ``error_if_duplicate_hash``."""
 
 
-def _escape_query_value(value: str) -> str:
-    return value.replace("\\", "\\\\").replace('"', '\\"')
+_IDEMPOTENT = frozenset({"GET", "HEAD", "PUT", "DELETE"})
+# Firefly behind a proxy answers these while it restarts.
+_RETRY_STATUSES = frozenset({502, 503, 504})
+
+
+def _can_retry(method: str, exc: httpx.TransportError) -> bool:
+    """Retry any request that never reached Firefly; resend a sent one only if idempotent.
+
+    A POST that may have reached Firefly is not resent, since it could create the transaction
+    twice. The caller's next create-or-enrich finds it if it did go through.
+    """
+    if isinstance(exc, httpx.ConnectError | httpx.ConnectTimeout | httpx.PoolTimeout):
+        return True
+    return method in _IDEMPOTENT
+
+
+# Characters Firefly's search parser does not handle reliably inside a quoted value: a backslash
+# is not unescaped (seen on Firefly 6.7), and a quote would end the value.
+_UNSAFE_QUERY_CHARS = re.compile(r'[\\"]')
+
+
+def _external_id_query(external_id: str) -> str | None:
+    """Search query that finds ``external_id`` (possibly with extra hits), or None if impossible.
+
+    Safe ids use ``external_id_is``. Otherwise search for the longest safe fragment with
+    ``external_id_contains``; the caller re-checks every hit for an exact match.
+    """
+    if not _UNSAFE_QUERY_CHARS.search(external_id):
+        return f'external_id_is:"{external_id}"'
+    fragment = max(_UNSAFE_QUERY_CHARS.split(external_id), key=len)
+    if not fragment:
+        return None
+    return f'external_id_contains:"{fragment}"'
 
 
 class FireflyClient:
@@ -67,10 +107,14 @@ class FireflyClient:
         token: str,
         *,
         timeout: float = 15.0,
+        max_retries: int = 3,
+        retry_backoff: float = 0.5,
         transport: httpx.AsyncBaseTransport | None = None,
         http_client: httpx.AsyncClient | None = None,
     ) -> None:
         self._owns_client = http_client is None
+        self._max_retries = max_retries
+        self._retry_backoff = retry_backoff
         self._http = http_client or httpx.AsyncClient(
             base_url=base_url.rstrip("/") + "/api/v1",
             headers={
@@ -109,9 +153,21 @@ class FireflyClient:
         content: bytes | None = None,
         headers: dict[str, str] | None = None,
     ) -> Any:
-        response = await self._http.request(
-            method, path, params=params, json=json, content=content, headers=headers
-        )
+        attempt = 0
+        while True:
+            try:
+                response = await self._http.request(
+                    method, path, params=params, json=json, content=content, headers=headers
+                )
+            except httpx.TransportError as exc:
+                if attempt >= self._max_retries or not _can_retry(method, exc):
+                    raise FireflyConnectionError(str(exc) or type(exc).__name__) from exc
+            else:
+                retry_status = response.status_code in _RETRY_STATUSES and method in _IDEMPOTENT
+                if not retry_status or attempt >= self._max_retries:
+                    break
+            await asyncio.sleep(self._retry_backoff * 2**attempt)
+            attempt += 1
         if response.status_code >= 400:
             raise self._error_from(response)
         if response.status_code == 204 or not response.content:
@@ -225,24 +281,38 @@ class FireflyClient:
     async def search_transactions(
         self, query: str, *, page: int = 1, limit: int = 100
     ) -> list[TransactionGroup]:
-        """Run a Firefly search query (same syntax as the search box)."""
+        """Run a Firefly search query (same syntax as the search box). One page."""
+        return (await self._search_page(query, page=page, limit=limit))[0]
+
+    async def _search_page(
+        self, query: str, *, page: int, limit: int
+    ) -> tuple[list[TransactionGroup], Pagination]:
         body = await self._request(
             "GET",
             "/search/transactions",
             params={"query": query, "page": page, "limit": limit},
         )
-        return self._parse_page(body)[0]
+        return self._parse_page(body)
 
     async def find_by_external_id(self, external_id: str) -> list[TransactionGroup]:
         """Groups whose split has exactly this ``external_id``.
 
-        The search result is re-checked locally, because Firefly's search is not guaranteed to be
-        an exact match on every version.
+        Every hit is re-checked locally: ids with a backslash or quote are searched by a fragment
+        (see :func:`_external_id_query`), which can return other transactions too.
         """
-        groups = await self.search_transactions(
-            f'external_id_is:"{_escape_query_value(external_id)}"'
-        )
-        return [g for g in groups if any(s.external_id == external_id for s in g.transactions)]
+        query = _external_id_query(external_id)
+        if query is None:
+            return []
+        found: list[TransactionGroup] = []
+        page = 1
+        while True:
+            groups, pagination = await self._search_page(query, page=page, limit=100)
+            found += [
+                g for g in groups if any(s.external_id == external_id for s in g.transactions)
+            ]
+            if page >= pagination.total_pages or not groups:
+                return found
+            page += 1
 
     @staticmethod
     def _parse_page(body: dict[str, Any]) -> tuple[list[TransactionGroup], Pagination]:

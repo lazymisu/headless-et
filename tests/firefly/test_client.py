@@ -4,12 +4,15 @@ import json
 from datetime import date
 from decimal import Decimal
 
+import httpx
 import pytest
 from fake_firefly import FakeFirefly
 
 from headless_et.firefly import (
     FireflyClient,
+    FireflyConnectionError,
     FireflyDuplicateError,
+    FireflyError,
     FireflyNotFoundError,
     NewTransaction,
     TransactionType,
@@ -91,16 +94,118 @@ async def test_iter_transactions_follows_pagination(
     assert pages == ["1", "2", "3"]
 
 
-async def test_find_by_external_id_escapes_and_filters_exactly(
+@pytest.mark.parametrize(
+    ("external_id", "query"),
+    [
+        ("gmail:18c2f0a", 'external_id_is:"gmail:18c2f0a"'),
+        # Firefly does not unescape backslashes in a quoted value: search by a safe fragment.
+        ("bcp\\2026\\op-991", 'external_id_contains:"op-991"'),
+        ('gmail:"quoted"-id', 'external_id_contains:"gmail:"'),
+    ],
+)
+async def test_find_by_external_id_handles_unsafe_characters(
+    client: FireflyClient, fake: FakeFirefly, external_id: str, query: str
+) -> None:
+    target = fake.add(date=date(2026, 12, 1), amount="5", description="a", external_id=external_id)
+    # Shares the searched fragment but is a different id: must be filtered out locally.
+    fake.add(date=date(2026, 12, 1), amount="5", description="b", external_id=external_id + "x")
+
+    groups = await client.find_by_external_id(external_id)
+
+    assert [g.id for g in groups] == [target]
+    assert fake.requests[0].url.params["query"] == query
+
+
+async def test_find_by_external_id_reads_every_search_page(
     client: FireflyClient, fake: FakeFirefly
 ) -> None:
-    fake.add(date=date(2026, 12, 1), amount="5", description="a", external_id='gmail:"x"')
-    fake.add(date=date(2026, 12, 1), amount="5", description="b", external_id="gmail:other")
+    # All six share the searched fragment "statement-2026"; the fake serves 2 per page.
+    for n in range(5):
+        fake.add(
+            date=date(2026, 12, 1), amount="5", description="x", external_id=f"statement-2026\\{n}"
+        )
+    target = fake.add(
+        date=date(2026, 12, 1), amount="5", description="t", external_id="statement-2026\\9"
+    )
 
-    groups = await client.find_by_external_id('gmail:"x"')
+    groups = await client.find_by_external_id("statement-2026\\9")
 
-    assert [g.first.description for g in groups] == ["a"]
-    assert fake.requests[0].url.params["query"] == 'external_id_is:"gmail:\\"x\\""'
+    assert [g.id for g in groups] == [target]
+    assert [r.url.params["page"] for r in fake.requests] == ["1", "2", "3"]
+
+
+async def test_find_by_external_id_without_searchable_fragment(
+    client: FireflyClient, fake: FakeFirefly
+) -> None:
+    assert await client.find_by_external_id('\\"') == []
+    assert fake.requests == []
+
+
+# ------------------------------------------------------------------ retries
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        httpx.ConnectError("connection refused"),
+        httpx.RemoteProtocolError("Server disconnected without sending a response."),
+        httpx.ReadError("connection reset by peer"),
+        502,
+        503,
+    ],
+)
+async def test_get_retries_while_firefly_restarts(
+    client: FireflyClient, fake: FakeFirefly, fault: Exception | int
+) -> None:
+    gid = fake.add(date=date(2026, 12, 1), amount="5", description="a")
+    fake.faults = [fault, fault]
+
+    group = await client.get_transaction(gid)
+
+    assert group.id == gid
+    assert len(fake.requests) == 3
+
+
+async def test_gives_up_after_max_retries(client: FireflyClient, fake: FakeFirefly) -> None:
+    fake.faults = [httpx.ConnectError("down")] * 10
+
+    with pytest.raises(FireflyConnectionError):
+        await client.get_transaction("1")
+    assert len(fake.requests) == 4  # first try + 3 retries
+
+
+async def test_post_retried_only_if_never_sent(client: FireflyClient, fake: FakeFirefly) -> None:
+    new = NewTransaction(date=date(2026, 12, 1), amount=Decimal("5"), description="a")
+
+    fake.faults = [httpx.ConnectError("refused")]
+    await client.create_transaction(new)
+    assert len(fake.groups) == 1
+
+    # The request may have reached Firefly: resending could create it twice.
+    fake.faults = [httpx.RemoteProtocolError("disconnected")]
+    with pytest.raises(FireflyConnectionError):
+        await client.create_transaction(new.model_copy(update={"description": "b"}))
+    fake.faults = [503]
+    with pytest.raises(FireflyError):
+        await client.create_transaction(new.model_copy(update={"description": "c"}))
+    assert len(fake.groups) == 1
+
+
+async def test_retry_backoff_grows(fake: FakeFirefly, monkeypatch: pytest.MonkeyPatch) -> None:
+    sleeps: list[float] = []
+
+    async def fake_sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+
+    monkeypatch.setattr("headless_et.firefly.client.asyncio.sleep", fake_sleep)
+    fake.faults = [503, 503, 503]
+    gid = fake.add(date=date(2026, 12, 1), amount="5", description="a")
+    async with FireflyClient(
+        "http://firefly.test", "t", retry_backoff=0.5, transport=httpx.MockTransport(fake.handle)
+    ) as c:
+        await c.get_transaction(gid)
+
+    assert sleeps == [0.5, 1.0, 2.0]
 
 
 async def test_update_only_sends_changes(client: FireflyClient, fake: FakeFirefly) -> None:

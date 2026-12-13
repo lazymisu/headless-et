@@ -22,6 +22,9 @@ def fake() -> FakeFirefly:
 @pytest.fixture
 async def client(fake: FakeFirefly) -> AsyncIterator[FireflyClient]:
     async with FireflyClient(
-        "http://firefly.test", "token", transport=httpx.MockTransport(fake.handle)
+        "http://firefly.test",
+        "token",
+        retry_backoff=0,
+        transport=httpx.MockTransport(fake.handle),
     ) as c:
         yield c

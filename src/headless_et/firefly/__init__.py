@@ -2,6 +2,7 @@
 
 from .client import (
     FireflyClient,
+    FireflyConnectionError,
     FireflyDuplicateError,
     FireflyError,
     FireflyNotFoundError,
@@ -31,6 +32,7 @@ __all__ = [
     "AttachmentRef",
     "DedupConfig",
     "FireflyClient",
+    "FireflyConnectionError",
     "FireflyDuplicateError",
     "FireflyError",
     "FireflyNotFoundError",
