@@ -18,6 +18,9 @@ import httpx
 from .models import (
     Account,
     AttachmentRef,
+    Bill,
+    Budget,
+    BudgetLimit,
     NewTransaction,
     Pagination,
     TransactionGroup,
@@ -336,6 +339,69 @@ class FireflyClient:
             if page >= pagination.total_pages or not body.get("data"):
                 return accounts
             page += 1
+
+    async def _list_all(
+        self, path: str, params: dict[str, Any] | None = None
+    ) -> list[dict[str, Any]]:
+        """Every ``data`` item of a paginated list endpoint."""
+        items: list[dict[str, Any]] = []
+        page = 1
+        while True:
+            body = await self._request(
+                "GET", path, params={**(params or {}), "page": page, "limit": 100}
+            )
+            data = body.get("data", []) if body else []
+            items += data
+            pagination = Pagination(**(body or {}).get("meta", {}).get("pagination", {}))
+            if page >= pagination.total_pages or not data:
+                return items
+            page += 1
+
+    # ------------------------------------------------------------------ budgets
+
+    async def list_budgets(self) -> list[Budget]:
+        return [Budget.from_api(item) for item in await self._list_all("/budgets")]
+
+    async def list_budget_limits(self, budget_id: str, start: date, end: date) -> list[BudgetLimit]:
+        """Limits of a budget that overlap ``[start, end]``."""
+        items = await self._list_all(
+            f"/budgets/{budget_id}/limits",
+            {"start": start.isoformat(), "end": end.isoformat()},
+        )
+        return [BudgetLimit.from_api(item) for item in items]
+
+    async def create_budget(self, payload: dict[str, Any]) -> Budget:
+        body = await self._request("POST", "/budgets", json=payload)
+        return Budget.from_api(body["data"])
+
+    async def update_budget(self, budget_id: str, payload: dict[str, Any]) -> Budget:
+        body = await self._request("PUT", f"/budgets/{budget_id}", json=payload)
+        return Budget.from_api(body["data"])
+
+    async def create_budget_limit(
+        self, budget_id: str, start: date, end: date, amount: str, currency_code: str
+    ) -> BudgetLimit:
+        payload = {
+            "start": start.isoformat(),
+            "end": end.isoformat(),
+            "amount": amount,
+            "currency_code": currency_code,
+        }
+        body = await self._request("POST", f"/budgets/{budget_id}/limits", json=payload)
+        return BudgetLimit.from_api(body["data"])
+
+    async def update_budget_limit(self, budget_id: str, limit_id: str, amount: str) -> BudgetLimit:
+        body = await self._request(
+            "PUT", f"/budgets/{budget_id}/limits/{limit_id}", json={"amount": amount}
+        )
+        return BudgetLimit.from_api(body["data"])
+
+    # ------------------------------------------------------------------ bills
+
+    async def list_bills(self, start: date, end: date) -> list[Bill]:
+        """All bills, with the pay dates Firefly expects and the ones it saw paid in the range."""
+        items = await self._list_all("/bills", {"start": start.isoformat(), "end": end.isoformat()})
+        return [Bill.from_api(item) for item in items]
 
     # ------------------------------------------------------------------ evidence
 

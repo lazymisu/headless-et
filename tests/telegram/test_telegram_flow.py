@@ -80,7 +80,7 @@ def env():
     return make_env()
 
 
-def make_env(agent=None, redis=None):
+def make_env(agent=None, redis=None, categorizer=None, budgets=None):
     bot, ledger = FakeBot(), FakeLedger()
     redis = redis or fakeredis.FakeAsyncRedis()
     settings = TelegramSettings(
@@ -93,6 +93,8 @@ def make_env(agent=None, redis=None):
         ledger=ledger,
         agent=agent,
         today=lambda: date(2026, 12, 13),
+        categorizer=categorizer,
+        budgets=budgets,
     )
     app = FastAPI()
     app.include_router(build_telegram_router(webhook_secret=SECRET, service=service))
@@ -248,7 +250,7 @@ class FakeAgent:
     def __init__(self, text="respuesta", propose=None, fail=False):
         self.calls, self.text, self.to_propose, self.fail = [], text, propose or [], fail
 
-    async def answer(self, *, chat_id, text, propose=None):
+    async def answer(self, *, chat_id, text, propose=None, propose_budget=None):
         from headless_et.agent import AgentReply, ProposedExpense
 
         self.calls.append(text)

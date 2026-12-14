@@ -181,6 +181,8 @@ def compute_enrichment(split: TransactionSplit, tx: NewTransaction) -> dict[str,
         incoming = getattr(tx, name)
         if incoming and not getattr(split, name):
             changes[name] = incoming
+    if tx.budget_name and not tx.budget_id and not (split.budget_id or split.budget_name):
+        changes["budget_name"] = tx.budget_name
 
     merged_tags = list(split.tags)
     for tag in tx.tags:

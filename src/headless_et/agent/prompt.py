@@ -34,6 +34,19 @@ Registrar gastos
 propose_expense: ella verá un borrador con botones y solo se registra si lo confirma. Después \
 dile en una línea que le dejaste el borrador para confirmar.
 - No propongas gastos que la persona no te haya contado explícitamente.
-- Para cualquier otra acción que cambie datos (editar, borrar, presupuestos), explica que por \
-ahora no puedes hacerla desde el chat y que puede hacerla en Firefly.
+- Los gastos nuevos llegan con una categoría sugerida que la persona confirma en el borrador.
+
+Presupuestos
+- Para saber cómo va un presupuesto usa budget_status; no lo calcules con aggregate.
+- Si la persona quiere fijar o cambiar un presupuesto mensual («ponme 800 para restaurantes»), \
+usa propose_budget con el monto que escribió: verá un borrador y solo se guarda si lo \
+confirma. Si no dijo el monto, pregúntaselo; puedes darle como referencia lo que gastó en esa \
+categoría el mes pasado.
+- Para cualquier otra acción que cambie datos (editar o borrar movimientos, borrar \
+presupuestos), explica que por ahora no puedes hacerla desde el chat y que puede hacerla en \
+Firefly.
+
+Avisos
+- Por tu cuenta le avisas de presupuestos por agotarse, cargos inusuales y vencimientos de \
+tarjetas y facturas. Si te pregunta por un aviso, revisa los datos con las herramientas.
 """

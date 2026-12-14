@@ -190,3 +190,65 @@ async def test_refusal_and_iteration_cap():
     ]
     reply = await make_agent(FakeClaude(*loop)).answer(chat_id=1, text="x")
     assert reply.iterations == 8 and "demasiados pasos" in reply.text
+
+
+# ------------------------------------------------------------------ budgets
+
+
+def budget_agent(client, budgets):
+    return FinanceAgent(
+        client=client,
+        view=InMemoryLedgerView(snapshot()),
+        history=MemoryHistoryStore(),
+        tracer=MemoryTracer(),
+        today=lambda: TODAY,
+        budgets=budgets,
+    )
+
+
+async def test_budget_status_tool_reports_code_computed_figures():
+    import json
+    from datetime import date
+    from decimal import Decimal
+
+    from headless_et.budgets import BudgetPlan, InMemoryBudgets
+
+    plan = BudgetPlan(
+        "7", "Restaurantes", Decimal("300"), "PEN", date(2026, 12, 1), date(2026, 12, 31)
+    )
+    claude = FakeClaude(
+        resp(tool("budget_status", {}), stop="tool_use"),
+        resp(text("Vas bien.")),
+    )
+    await budget_agent(claude, InMemoryBudgets([plan])).answer(chat_id=1, text="¿cómo voy?")
+    result = json.loads(claude.requests[1]["messages"][-1]["content"][0]["content"])
+    [status] = result["budgets"]
+    assert status["budget"] == "Restaurantes" and status["amount"] == "S/ 300.00"
+    assert status["spent"] == "S/ 230.00"  # December restaurants in the fixture
+    assert result["month"] == "2026-12"
+
+
+async def test_propose_budget_needs_an_amount_the_user_wrote():
+    from headless_et.budgets import InMemoryBudgets
+
+    proposed = []
+
+    async def propose_budget(p):
+        proposed.append(p)
+        return "borrador enviado"
+
+    claude = FakeClaude(
+        resp(tool("propose_budget", {"name": "Restaurantes", "amount": "750"}), stop="tool_use"),
+        resp(
+            tool("propose_budget", {"name": "Restaurantes", "amount": "800"}, "tu_2"),
+            stop="tool_use",
+        ),
+        resp(text("Te dejé el borrador.")),
+    )
+    reply = await budget_agent(claude, InMemoryBudgets()).answer(
+        chat_id=1, text="ponme 800 al mes para restaurantes", propose_budget=propose_budget
+    )
+    assert reply.tool_calls[0]["is_error"] and not reply.tool_calls[1]["is_error"]
+    assert [(p.name, str(p.amount), p.currency) for p in proposed] == [
+        ("Restaurantes", "800", "PEN")
+    ]

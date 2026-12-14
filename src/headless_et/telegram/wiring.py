@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 import httpx
 from redis.asyncio import Redis
@@ -11,6 +13,7 @@ from redis.asyncio import Redis
 from headless_et.agent import FinanceAgent, FireflyLedgerView
 from headless_et.agent.history import RedisHistoryStore
 from headless_et.agent.tracing import JsonlTracer
+from headless_et.budgets import FireflyBudgets, RuleCategorizer, load_rules
 from headless_et.config import Settings
 from headless_et.firefly import FireflyClient, Ledger
 from headless_et.media.wiring import media_ingestor
@@ -39,6 +42,7 @@ def build_agent(settings: Settings, firefly: FireflyClient, redis: Redis) -> Fin
         use_fallbacks=settings.agent_fallbacks,
         timezone=settings.tz,
         default_currency=settings.default_currency,
+        budgets=FireflyBudgets(firefly, default_currency=settings.default_currency),
     )
 
 
@@ -46,11 +50,19 @@ def build_agent(settings: Settings, firefly: FireflyClient, redis: Redis) -> Fin
 async def telegram_service(settings: Settings) -> AsyncIterator[TelegramExpenseService]:
     tg = TelegramSettings.from_settings(settings)
     redis = Redis.from_url(settings.redis_url)
+    zone = ZoneInfo(settings.tz)
     async with (
         httpx.AsyncClient(timeout=10) as tg_http,
         FireflyClient(settings.firefly_url, settings.firefly_token) as firefly,
         media_ingestor(settings, tg.bot_token) as media,
     ):
+        budgets = FireflyBudgets(firefly, default_currency=settings.default_currency)
+        categorizer = RuleCategorizer(
+            FireflyLedgerView(firefly, default_currency=settings.default_currency),
+            rules=load_rules(settings.category_rules_file or None),
+            budgets=budgets,
+            today=lambda: datetime.now(zone).date(),
+        )
         try:
             yield TelegramExpenseService(
                 settings=tg,
@@ -63,6 +75,8 @@ async def telegram_service(settings: Settings) -> AsyncIterator[TelegramExpenseS
                 ),
                 agent=build_agent(settings, firefly, redis) if settings.agent_enabled else None,
                 media=media,
+                categorizer=categorizer,
+                budgets=budgets,
             )
         finally:
             await redis.aclose()

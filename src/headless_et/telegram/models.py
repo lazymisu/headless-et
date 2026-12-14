@@ -40,6 +40,10 @@ class ExpenseDraft(BaseModel):
     details: list[str] = Field(default_factory=list)
     """Extra lines shown with the draft (receipt items, transcript, validation warnings)."""
     candidates: list[Candidate] = Field(default_factory=list)
+    category: str | None = None
+    """Suggested by the categorizer; written only when the user confirms the draft."""
+    budget: str | None = None
+    """Budget with the same name as ``category``, if there is one."""
     seq: int = 0
     """Position when one message holds several expenses (proposed by the agent)."""
     proposed_by_agent: bool = False
@@ -54,3 +58,15 @@ class ExpenseDraft(BaseModel):
     def tags(self) -> list[str]:
         extra = {"photo": ["recibo"], "voice": ["nota-de-voz"]}.get(self.source, [])
         return ["telegram", *extra]
+
+
+class BudgetDraft(BaseModel):
+    """A monthly budget the agent proposed, waiting for the user's confirmation."""
+
+    draft_id: str
+    chat_id: int
+    name: str
+    amount: Decimal = Field(gt=0)
+    currency: str
+    previous: str | None = None
+    """Current amount of this budget, formatted, if it already has one."""

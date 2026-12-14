@@ -14,6 +14,8 @@ from pydantic import Field, ValidationError
 from headless_et.agent import primitives as p
 from headless_et.agent.ledger_view import LedgerView
 from headless_et.agent.numbers import user_amount_is_grounded
+from headless_et.budgets.plans import BudgetSource, month_bounds
+from headless_et.budgets.status import statuses
 
 _PERIOD_PROPS: dict[str, Any] = {
     "period": {
@@ -168,6 +170,72 @@ TOOLS: list[dict[str, Any]] = [
 ]
 
 
+TOOLS += [
+    {
+        "name": "budget_status",
+        "description": (
+            "Estado de los presupuestos mensuales de la persona (definidos en Firefly): monto, "
+            "gastado, restante, % usado, proyección a fin de mes al ritmo actual y fecha en que "
+            "se agotaría. Un gasto cuenta para un presupuesto si Firefly lo tiene asignado a él "
+            "o, si no tiene presupuesto, si su categoría se llama igual. Úsalo para «¿cómo voy "
+            "con mis presupuestos?», «¿cuánto me queda para restaurantes?» o antes de proponer "
+            "un presupuesto nuevo."
+        ),
+        "input_schema": {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                "month": {
+                    "type": "string",
+                    "description": "YYYY-MM. Por defecto el mes actual.",
+                },
+            },
+        },
+    },
+    {
+        "name": "propose_budget",
+        "description": (
+            "Prepara un BORRADOR para fijar (o cambiar) un presupuesto mensual y le muestra a la "
+            "persona botones para confirmarlo. No escribe nada: solo se guarda en Firefly si "
+            "toca «Guardar». Aplica desde el mes actual y se renueva cada mes. Usa como nombre "
+            "la categoría a la que corresponde (mira las categorías con aggregate agrupando por "
+            "category si dudas), para que los gastos de esa categoría cuenten. El monto debe ser "
+            "uno que la persona escribió literalmente."
+        ),
+        "input_schema": {
+            "type": "object",
+            "additionalProperties": False,
+            "required": ["name", "amount"],
+            "properties": {
+                "name": {"type": "string", "description": "P. ej. «Restaurantes»."},
+                "amount": {"type": "string", "description": "Monto mensual tal como lo escribió."},
+                "currency": {"type": "string", "description": "PEN, USD o EUR."},
+            },
+        },
+    },
+]
+
+
+class BudgetStatusInput(p._Input):
+    month: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}$")
+
+
+class BudgetProposalInput(p._Input):
+    name: str = Field(min_length=1, max_length=60)
+    amount: Decimal = Field(gt=0)
+    currency: str | None = None
+
+
+@dataclass(frozen=True)
+class ProposedBudget:
+    name: str
+    amount: Decimal
+    currency: str
+
+
+BudgetProposer = Callable[[ProposedBudget], Awaitable[str]]
+
+
 class ProposalInput(p._Input):
     description: str = Field(min_length=1, max_length=120)
     amount: Decimal = Field(gt=0)
@@ -193,6 +261,8 @@ class TurnContext:
     user_texts: list[str]
     """Everything the user wrote in this conversation: amounts the model passes must be here."""
     propose: Proposer | None = None
+    budgets: BudgetSource | None = None
+    propose_budget: BudgetProposer | None = None
     proposals: int = 0
     max_proposals: int = 5
     results: list[str] = field(default_factory=list)
@@ -256,6 +326,46 @@ async def _dispatch(name: str, raw: dict[str, Any], view: LedgerView, ctx: TurnC
                 "note": (
                     "El usuario ya ve el borrador con botones Registrar/Cancelar. No está "
                     "registrado hasta que lo confirme."
+                ),
+            }
+        case "budget_status":
+            if ctx.budgets is None:
+                raise ToolError("los presupuestos no están disponibles")
+            args = BudgetStatusInput.model_validate(raw)
+            day = date.fromisoformat(args.month + "-01") if args.month else ctx.today
+            start, end = month_bounds(day)
+            plans = await ctx.budgets.plans(start, end)
+            movements = (
+                await view.movements(start, min(end, ctx.today)) if start <= ctx.today else []
+            )
+            with_amount = {pl.name for pl in plans}
+            return {
+                "month": start.isoformat()[:7],
+                "budgets": [st.to_dict() for st in statuses(plans, movements, ctx.today)],
+                "budgets_without_amount": [
+                    n for n in await ctx.budgets.names() if n not in with_amount
+                ],
+            }
+        case "propose_budget":
+            if ctx.propose_budget is None:
+                raise ToolError("en este canal no puedo preparar presupuestos")
+            if ctx.proposals >= ctx.max_proposals:
+                raise ToolError("ya preparé demasiados borradores en este mensaje")
+            args = BudgetProposalInput.model_validate(raw)
+            _check_user_amount(args.amount, ctx, "el presupuesto")
+            ctx.proposals += 1
+            status = await ctx.propose_budget(
+                ProposedBudget(
+                    name=args.name.strip(),
+                    amount=args.amount,
+                    currency=(args.currency or ctx.default_currency).upper(),
+                )
+            )
+            return {
+                "status": status,
+                "note": (
+                    "La persona ya ve el borrador con botones Guardar/Cancelar. El presupuesto no "
+                    "cambia hasta que lo confirme."
                 ),
             }
     raise ToolError(f"herramienta desconocida: {name}")
