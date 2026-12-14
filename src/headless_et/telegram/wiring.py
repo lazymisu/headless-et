@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 import httpx
 from redis.asyncio import Redis
 
+from headless_et.accounts import FireflyAccountBook, GroupGuesser
 from headless_et.agent import FinanceAgent, FireflyLedgerView
 from headless_et.agent.history import RedisHistoryStore
 from headless_et.agent.tracing import JsonlTracer
@@ -24,12 +25,29 @@ from headless_et.telegram.service import TelegramExpenseService
 from headless_et.telegram.settings import TelegramSettings
 
 
-def build_agent(settings: Settings, firefly: FireflyClient, redis: Redis) -> FinanceAgent:
+def build_book(settings: Settings, firefly: FireflyClient) -> FireflyAccountBook:
+    zone = ZoneInfo(settings.tz)
+    return FireflyAccountBook(
+        firefly,
+        default_currency=settings.default_currency,
+        preferred_account_id=settings.firefly_source_account_id or None,
+        today=lambda: datetime.now(zone).date(),
+    )
+
+
+def build_agent(
+    settings: Settings,
+    firefly: FireflyClient,
+    redis: Redis,
+    book: FireflyAccountBook | None = None,
+) -> FinanceAgent:
     import anthropic
 
+    book = book or build_book(settings, firefly)
     return FinanceAgent(
         client=anthropic.AsyncAnthropic(api_key=settings.anthropic_api_key, timeout=120),
-        view=FireflyLedgerView(firefly, default_currency=settings.default_currency),
+        view=FireflyLedgerView(firefly, default_currency=settings.default_currency, directory=book),
+        book=book,
         history=RedisHistoryStore(
             redis,
             max_turns=settings.agent_history_turns,
@@ -57,8 +75,12 @@ async def telegram_service(settings: Settings) -> AsyncIterator[TelegramExpenseS
         media_ingestor(settings, tg.bot_token) as media,
     ):
         budgets = FireflyBudgets(firefly, default_currency=settings.default_currency)
+        book = build_book(settings, firefly)
+        view = FireflyLedgerView(
+            firefly, default_currency=settings.default_currency, directory=book
+        )
         categorizer = RuleCategorizer(
-            FireflyLedgerView(firefly, default_currency=settings.default_currency),
+            view,
             rules=load_rules(settings.category_rules_file or None),
             budgets=budgets,
             today=lambda: datetime.now(zone).date(),
@@ -73,10 +95,14 @@ async def telegram_service(settings: Settings) -> AsyncIterator[TelegramExpenseS
                     source_account_id=settings.firefly_source_account_id,
                     evidence=media.files if media else None,
                 ),
-                agent=build_agent(settings, firefly, redis) if settings.agent_enabled else None,
+                agent=(
+                    build_agent(settings, firefly, redis, book) if settings.agent_enabled else None
+                ),
                 media=media,
                 categorizer=categorizer,
                 budgets=budgets,
+                groups=GroupGuesser(book, view, today=lambda: datetime.now(zone).date()),
+                book=book,
             )
         finally:
             await redis.aclose()

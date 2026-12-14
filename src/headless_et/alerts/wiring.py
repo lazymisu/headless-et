@@ -9,6 +9,7 @@ from decimal import Decimal
 import httpx
 from redis.asyncio import Redis
 
+from headless_et.accounts import FireflyAccountBook
 from headless_et.agent import FireflyLedgerView
 from headless_et.alerts.engine import (
     AlertConfig,
@@ -53,8 +54,11 @@ async def alert_engine(settings: Settings) -> AsyncIterator[tuple[AlertEngine, R
         FireflyClient(settings.firefly_url, settings.firefly_token) as firefly,
     ):
         try:
+            book = FireflyAccountBook(firefly, default_currency=settings.default_currency)
             engine = AlertEngine(
-                view=FireflyLedgerView(firefly, default_currency=settings.default_currency),
+                view=FireflyLedgerView(
+                    firefly, default_currency=settings.default_currency, directory=book
+                ),
                 sender=HttpBotApi(tg_http, settings.telegram_bot_token),
                 state=RedisAlertState(redis),
                 config=alert_config(settings),

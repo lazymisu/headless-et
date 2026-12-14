@@ -21,8 +21,10 @@ from .models import (
     Bill,
     Budget,
     BudgetLimit,
+    Category,
     NewTransaction,
     Pagination,
+    Recurrence,
     TransactionGroup,
     TransactionLinkRef,
     TransactionType,
@@ -339,6 +341,59 @@ class FireflyClient:
             if page >= pagination.total_pages or not body.get("data"):
                 return accounts
             page += 1
+
+    async def create_account(self, payload: dict[str, Any]) -> Account:
+        """``POST /accounts``. Asset accounts need ``account_role``."""
+        body = await self._request("POST", "/accounts", json=payload)
+        return Account.from_api(body["data"])
+
+    async def update_account(self, account_id: str, payload: dict[str, Any]) -> Account:
+        body = await self._request("PUT", f"/accounts/{account_id}", json=payload)
+        return Account.from_api(body["data"])
+
+    async def find_or_create_account(self, name: str, type: str) -> Account:
+        """Expense or revenue account called ``name`` (case-insensitive), created if missing.
+
+        Recurrences need account ids on both sides, unlike transactions which take a name.
+        """
+        wanted = name.strip().casefold()
+        for account in await self.list_accounts(type):
+            if account.name.strip().casefold() == wanted:
+                return account
+        return await self.create_account({"name": name.strip(), "type": type})
+
+    # ------------------------------------------------------------------ categories
+
+    async def list_categories(self) -> list[Category]:
+        return [Category.from_api(item) for item in await self._list_all("/categories")]
+
+    async def find_or_create_category(self, name: str) -> Category:
+        wanted = name.strip().casefold()
+        for category in await self.list_categories():
+            if category.name.strip().casefold() == wanted:
+                return category
+        body = await self._request("POST", "/categories", json={"name": name.strip()})
+        return Category.from_api(body["data"])
+
+    # ------------------------------------------------------------------ recurrences
+
+    async def list_recurrences(self) -> list[Recurrence]:
+        return [Recurrence.from_api(item) for item in await self._list_all("/recurrences")]
+
+    async def get_recurrence(self, recurrence_id: str) -> Recurrence:
+        body = await self._request("GET", f"/recurrences/{recurrence_id}")
+        return Recurrence.from_api(body["data"])
+
+    async def create_recurrence(self, payload: dict[str, Any]) -> Recurrence:
+        body = await self._request("POST", "/recurrences", json=payload)
+        return Recurrence.from_api(body["data"])
+
+    async def update_recurrence(self, recurrence_id: str, payload: dict[str, Any]) -> Recurrence:
+        body = await self._request("PUT", f"/recurrences/{recurrence_id}", json=payload)
+        return Recurrence.from_api(body["data"])
+
+    async def delete_recurrence(self, recurrence_id: str) -> None:
+        await self._request("DELETE", f"/recurrences/{recurrence_id}")
 
     async def _list_all(
         self, path: str, params: dict[str, Any] | None = None

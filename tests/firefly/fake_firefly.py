@@ -21,6 +21,8 @@ class FakeFirefly:
         self.budgets: dict[str, dict[str, Any]] = {}
         self.limits: dict[str, dict[str, Any]] = {}
         self.bills: dict[str, dict[str, Any]] = {}
+        self.categories: dict[str, dict[str, Any]] = {}
+        self.recurrences: dict[str, dict[str, Any]] = {}
         self.page_size = page_size
         # Queued faults: each request pops one and raises it (exception) or answers it (status).
         self.faults: list[Exception | int] = []
@@ -194,6 +196,92 @@ class FakeFirefly:
             )
 
         page = int(params.get("page", 1))
+        if path == "/accounts" and method == "POST":
+            body = json.loads(request.content)
+            names = {a["name"].lower() for a in self.accounts.values()}
+            if body["name"].lower() in names:
+                return httpx.Response(422, json={"message": "invalid", "errors": {"name": ["x"]}})
+            extra = {k: v for k, v in body.items() if k not in {"name", "type"}}
+            account_id = self.add_account(
+                body["name"], body.get("opening_balance", "0"), type=body["type"], **extra
+            )
+            return httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "type": "accounts",
+                        "id": account_id,
+                        "attributes": self.accounts[account_id],
+                    }
+                },
+            )
+        if (m := re.fullmatch(r"/accounts/(\d+)", path)) and method == "PUT":
+            self.accounts[m.group(1)].update(json.loads(request.content))
+            return httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "type": "accounts",
+                        "id": m.group(1),
+                        "attributes": self.accounts[m.group(1)],
+                    }
+                },
+            )
+        if path == "/categories" and method == "GET":
+            return httpx.Response(200, json=self._list("categories", self.categories, page))
+        if path == "/categories" and method == "POST":
+            category_id = self._new_id()
+            self.categories[category_id] = {"name": json.loads(request.content)["name"]}
+            return httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "type": "categories",
+                        "id": category_id,
+                        "attributes": self.categories[category_id],
+                    }
+                },
+            )
+        if path == "/recurrences" and method == "GET":
+            return httpx.Response(200, json=self._list("recurrences", self.recurrences, page))
+        if path == "/recurrences" and method == "POST":
+            body = json.loads(request.content)
+            rec_id = self._new_id()
+            for tx in body["transactions"]:
+                tx.setdefault("id", self._new_id())
+                for side in ("source", "destination"):
+                    acc = self.accounts.get(str(tx.get(f"{side}_id")))
+                    tx[f"{side}_name"] = acc["name"] if acc else None
+            for rep in body["repetitions"]:
+                rep.setdefault("occurrences", [body["first_date"]])
+            self.recurrences[rec_id] = body
+            return httpx.Response(
+                200, json={"data": {"type": "recurrences", "id": rec_id, "attributes": body}}
+            )
+        if m := re.fullmatch(r"/recurrences/(\d+)", path):
+            rec_id = m.group(1)
+            if rec_id not in self.recurrences:
+                return httpx.Response(404, json={"message": "Resource not found"})
+            if method == "DELETE":
+                del self.recurrences[rec_id]
+                return httpx.Response(204)
+            if method == "PUT":
+                body = json.loads(request.content)
+                for change in body.pop("transactions", []):
+                    for tx in self.recurrences[rec_id]["transactions"]:
+                        if tx["id"] == change.get("id"):
+                            tx.update(change)
+                self.recurrences[rec_id].update(body)
+            return httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "type": "recurrences",
+                        "id": rec_id,
+                        "attributes": self.recurrences[rec_id],
+                    }
+                },
+            )
         if path == "/budgets" and method == "GET":
             return httpx.Response(200, json=self._list("budgets", self.budgets, page))
         if path == "/budgets" and method == "POST":

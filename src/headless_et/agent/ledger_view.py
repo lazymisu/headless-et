@@ -12,6 +12,7 @@ from datetime import date
 from decimal import Decimal
 from typing import Protocol
 
+from headless_et.accounts import AccountDirectory
 from headless_et.firefly import FireflyClient, TransactionType
 
 
@@ -32,6 +33,9 @@ class Movement:
     tags: tuple[str, ...] = ()
     account: str | None = None
     """Own account involved: source of a withdrawal, destination of a deposit."""
+    account_id: str | None = None
+    group: str | None = None
+    """Group of that account («personal» / «familiar»), if known."""
 
 
 @dataclass(frozen=True)
@@ -39,6 +43,7 @@ class Balance:
     account: str
     currency: str
     amount: Decimal
+    group: str | None = None
 
 
 @dataclass
@@ -69,18 +74,33 @@ class InMemoryLedgerView:
 
 
 class FireflyLedgerView:
-    def __init__(self, client: FireflyClient, *, default_currency: str = "PEN") -> None:
+    def __init__(
+        self,
+        client: FireflyClient,
+        *,
+        default_currency: str = "PEN",
+        directory: AccountDirectory | None = None,
+    ) -> None:
         self._client = client
         self._default_currency = default_currency
+        self._directory = directory
+
+    async def _groups(self) -> dict[str, str]:
+        if self._directory is None:
+            return {}
+        return {a.id: a.group for a in await self._directory.accounts()}
 
     async def movements(self, start: date, end: date) -> list[Movement]:
+        groups = await self._groups()
         out: list[Movement] = []
         async for group in self._client.iter_transactions(start, end):
             for s in group.transactions:
                 day = s.date.date()
                 if not start <= day <= end:
                     continue
-                own = s.destination_name if s.type is TransactionType.DEPOSIT else s.source_name
+                deposit = s.type is TransactionType.DEPOSIT
+                own = s.destination_name if deposit else s.source_name
+                own_id = s.destination_id if deposit else s.source_id
                 out.append(
                     Movement(
                         id=group.id,
@@ -94,16 +114,20 @@ class FireflyLedgerView:
                         budget=s.budget_name,
                         tags=tuple(s.tags),
                         account=own,
+                        account_id=own_id,
+                        group=groups.get(own_id or "") if groups else None,
                     )
                 )
         return out
 
     async def balances(self) -> list[Balance]:
+        groups = await self._groups()
         return [
             Balance(
                 account=a.name,
                 currency=a.currency_code or self._default_currency,
                 amount=a.current_balance,
+                group=groups.get(a.id) if groups else None,
             )
             for a in await self._client.list_accounts("asset")
             if a.active and a.include_net_worth

@@ -11,16 +11,24 @@ from datetime import date, datetime
 from typing import TYPE_CHECKING, Any, Protocol
 from zoneinfo import ZoneInfo
 
+from headless_et.accounts.groups import GROUPS, budget_name, label
 from headless_et.telegram.bot_api import BotApi
 from headless_et.telegram.drafts import DraftStore
 from headless_et.telegram.ledger import LedgerWriter, WriteOutcome, WriteResult
-from headless_et.telegram.models import BudgetDraft, Evidence, ExpenseDraft
+from headless_et.telegram.models import ActionDraft, BudgetDraft, Evidence, ExpenseDraft
 from headless_et.telegram.parser import ParseError, looks_like_question, parse_expense
 from headless_et.telegram.settings import TelegramSettings
 
 if TYPE_CHECKING:
+    from headless_et.accounts import AccountBook, GroupGuesser
     from headless_et.agent import AgentReply, ProposedExpense
-    from headless_et.agent.tools import BudgetProposer, ProposedBudget, Proposer
+    from headless_et.agent.tools import (
+        ActionProposer,
+        BudgetProposer,
+        ProposedAction,
+        ProposedBudget,
+        Proposer,
+    )
     from headless_et.budgets import BudgetStore, Categorizer
     from headless_et.media import MediaIngestor
 
@@ -32,6 +40,12 @@ AS_NEW = "new"
 IS_EXISTING = "is"
 BUDGET_OK = "bok"
 BUDGET_NO = "bno"
+SET_GROUP = "grp"
+"""Change the group of a draft (and show it again)."""
+CONFIRM_IN_GROUP = "okg"
+"""Pick the group and register in one tap."""
+ACTION_OK = "aok"
+ACTION_NO = "ano"
 
 _DONE_TEXT = {
     WriteOutcome.CREATED: "Registrado ✅ (#{id})",
@@ -64,6 +78,7 @@ class Answerer(Protocol):
         text: str,
         propose: Proposer | None = None,
         propose_budget: BudgetProposer | None = None,
+        propose_action: ActionProposer | None = None,
     ) -> AgentReply: ...
 
 
@@ -74,6 +89,8 @@ def _fmt_amount(draft: ExpenseDraft | BudgetDraft) -> str:
 
 def budget_summary(draft: BudgetDraft) -> str:
     lines = [f"Presupuesto: {draft.name}", f"Monto mensual: {_fmt_amount(draft)}"]
+    if draft.group != "personal":
+        lines.append(f"Grupo: {label(draft.group)} (cuenta los gastos de sus cuentas)")
     if draft.previous:
         lines.append(f"Antes: {draft.previous}")
     lines.append("Aplica desde este mes y se renueva cada mes.")
@@ -99,6 +116,11 @@ def draft_summary(draft: ExpenseDraft, *, with_details: bool = True) -> str:
     if draft.category:
         budget = f" (presupuesto {draft.budget})" if draft.budget else ""
         lines.append(f"Categoría: {draft.category}{budget}")
+    if draft.group:
+        account = f" · cuenta {draft.account_name}" if draft.account_name else ""
+        lines.append(f"Grupo: {label(draft.group)}{account}")
+    elif len(draft.groups_available) > 1:
+        lines.append("Grupo: ¿personal o familiar? Elige abajo.")
     if with_details and draft.details:
         lines += ["", *draft.details]
     return "\n".join(lines)
@@ -139,6 +161,48 @@ def confirm_keyboard(draft_id: str) -> dict:
     }
 
 
+def draft_keyboard(draft: ExpenseDraft) -> dict:
+    """Registrar/Cancelar, plus the group buttons when there is more than one group."""
+    choices = [g for g in GROUPS if g in draft.groups_available]
+    if draft.group is None and len(choices) > 1:
+        return {
+            "inline_keyboard": [
+                [
+                    {
+                        "text": label(g),
+                        "callback_data": f"{CONFIRM_IN_GROUP}:{draft.draft_id}:{g}",
+                    }
+                    for g in choices
+                ],
+                [{"text": "✖️ Cancelar", "callback_data": f"{CANCEL}:{draft.draft_id}"}],
+            ]
+        }
+    keyboard = confirm_keyboard(draft.draft_id)
+    others = [g for g in choices if g != draft.group]
+    if others:
+        keyboard["inline_keyboard"].append(
+            [
+                {
+                    "text": f"Cambiar a {label(g)}",
+                    "callback_data": f"{SET_GROUP}:{draft.draft_id}:{g}",
+                }
+                for g in others
+            ]
+        )
+    return keyboard
+
+
+def action_keyboard(draft_id: str) -> dict:
+    return {
+        "inline_keyboard": [
+            [
+                {"text": "✅ Confirmar", "callback_data": f"{ACTION_OK}:{draft_id}"},
+                {"text": "✖️ Cancelar", "callback_data": f"{ACTION_NO}:{draft_id}"},
+            ]
+        ]
+    }
+
+
 def candidates_keyboard(draft: ExpenseDraft) -> dict:
     picks = [
         {"text": f"Es el {i + 1}", "callback_data": f"{IS_EXISTING}:{draft.draft_id}:{i}"}
@@ -168,7 +232,11 @@ class TelegramExpenseService:
         media: MediaIngestor | None = None,
         categorizer: Categorizer | None = None,
         budgets: BudgetStore | None = None,
+        groups: GroupGuesser | None = None,
+        book: AccountBook | None = None,
     ) -> None:
+        self._groups = groups
+        self._book = book
         self._categorizer = categorizer
         self._budgets = budgets
         self._settings = settings
@@ -202,8 +270,42 @@ class TelegramExpenseService:
                 draft = draft.model_copy(
                     update={"category": found.category, "budget": found.budget}
                 )
+        if self._groups is not None and draft.group is None:
+            try:
+                available = await self._groups.groups_in_use()
+                guess = await self._groups.guess(
+                    draft.description, draft.merchant, draft.requested_group
+                )
+            except Exception:
+                log.exception("could not guess the group of %r", draft.description)
+                available, guess = [], None
+            draft = draft.model_copy(update={"groups_available": available})
+            if guess is not None:
+                draft = await self._with_group(draft, guess)
         await self._drafts.save(draft)
         return draft
+
+    async def _with_group(self, draft: ExpenseDraft, guess: Any) -> ExpenseDraft:
+        """Put the draft in ``guess.group`` and re-pick the budget for that group."""
+        update: dict[str, Any] = {
+            "group": guess.group,
+            "account_id": guess.account_id,
+            "account_name": guess.account_name,
+        }
+        if guess.note and guess.note not in draft.details:
+            update["details"] = [*draft.details, guess.note]
+        if self._categorizer is not None and draft.category:
+            try:
+                update["budget"] = await self._categorizer.budget_for(draft.category, guess.group)
+            except Exception:
+                log.warning("could not pick the budget for %r", draft.category, exc_info=True)
+        return draft.model_copy(update=update)
+
+    async def _regroup(self, draft: ExpenseDraft, group: str) -> ExpenseDraft:
+        assert self._groups is not None
+        if group not in GROUPS:
+            raise ValueError(group)
+        return await self._with_group(draft, await self._groups.for_group(group))  # type: ignore[arg-type]
 
     async def handle_update(self, update: dict[str, Any]) -> None:
         # Check the allowlist before touching Redis, so strangers can't fill it with update ids.
@@ -278,12 +380,13 @@ class TelegramExpenseService:
             source=origin.source,
             evidence=origin.evidence,
             details=origin.details,
+            requested_group=parsed.group,
         )
         draft = await self._save_draft(draft)
         await self._bot.send_message(
             chat_id,
             f"¿Registro este gasto?\n\n{draft_summary(draft)}",
-            reply_markup=confirm_keyboard(draft.draft_id),
+            reply_markup=draft_keyboard(draft),
             reply_to_message_id=draft.message_id,
         )
 
@@ -315,13 +418,14 @@ class TelegramExpenseService:
                 evidence=origin.evidence,
                 seq=seq,
                 proposed_by_agent=True,
+                requested_group=p.group,
             )
             seq += 1
             draft = await self._save_draft(draft)
             await self._bot.send_message(
                 chat_id,
                 f"¿Registro este gasto?\n\n{draft_summary(draft)}",
-                reply_markup=confirm_keyboard(draft.draft_id),
+                reply_markup=draft_keyboard(draft),
                 reply_to_message_id=message_id,
             )
             return "borrador enviado: " + draft_summary(draft).replace("\n", "; ")
@@ -329,9 +433,14 @@ class TelegramExpenseService:
         async def propose_budget(p: ProposedBudget) -> str:
             return await self._propose_budget(chat_id, message_id, p)
 
+        async def propose_action(p: ProposedAction) -> str:
+            return await self._propose_action(chat_id, message_id, p)
+
         kwargs: dict[str, Any] = {"propose": propose}
         if self._budgets is not None:
             kwargs["propose_budget"] = propose_budget
+        if self._book is not None:
+            kwargs["propose_action"] = propose_action
         try:
             # One agent turn per chat at a time, so the conversation history stays in order.
             async with self._chat_locks.setdefault(chat_id, asyncio.Lock()):
@@ -343,6 +452,78 @@ class TelegramExpenseService:
         if reply.text:
             await self._bot.send_message(chat_id, reply.text, reply_to_message_id=message_id)
 
+    async def _propose_action(self, chat_id: int, message_id: int, p: ProposedAction) -> str:
+        fields = {
+            "NewAccount": "new_account",
+            "AccountGroupChange": "account_group",
+            "NewRecurring": "new_recurring",
+            "RecurringChange": "recurring_change",
+        }
+        draft = ActionDraft(
+            draft_id=secrets.token_urlsafe(9),
+            chat_id=chat_id,
+            **{fields[type(p.spec).__name__]: p.spec},
+        )
+        await self._drafts.save_action(draft)
+        await self._bot.send_message(
+            chat_id,
+            f"¿Lo guardo?\n\n{draft.summary()}",
+            reply_markup=action_keyboard(draft.draft_id),
+            reply_to_message_id=message_id,
+        )
+        return "borrador enviado: " + draft.summary().replace("\n", "; ")
+
+    async def _handle_action_callback(
+        self, cq_id: str, chat_id: int, bot_msg_id: int | None, action: str, draft_id: str
+    ) -> None:
+        if action == ACTION_NO:
+            await self._drafts.delete_action(draft_id)
+            await self._bot.answer_callback_query(cq_id, "Cancelado")
+            await self._bot.edit_message_text(chat_id, bot_msg_id, "Descartado. No cambié nada.")
+            return
+        draft = await self._drafts.claim_action(draft_id)
+        if draft is None or draft.chat_id != chat_id or self._book is None:
+            if draft is not None:
+                await self._drafts.save_action(draft)
+            await self._bot.answer_callback_query(cq_id, "Este borrador ya no está disponible")
+            await self._bot.edit_message_text(
+                chat_id, bot_msg_id, "Este borrador expiró o ya fue procesado. Pídemelo de nuevo."
+            )
+            return
+        try:
+            if draft.new_account is not None:
+                ref = await self._book.create_account(draft.new_account)
+                done = f"Creé la cuenta ✅ (#{ref})"
+            elif draft.account_group is not None:
+                ref = await self._book.set_account_group(draft.account_group)
+                done = f"Cambié el grupo de la cuenta ✅ (#{ref})"
+            elif draft.new_recurring is not None:
+                ref = await self._book.create_recurring(draft.new_recurring)
+                done = f"Creé el recurrente ✅ (#{ref})"
+            else:
+                assert draft.recurring_change is not None
+                ref = await self._book.change_recurring(draft.recurring_change)
+                verb = {
+                    "pause": "Pausé",
+                    "resume": "Reactivé",
+                    "delete": "Eliminé",
+                    "set_amount": "Actualicé",
+                }[draft.recurring_change.action]
+                done = f"{verb} el recurrente ✅ (#{ref})"
+        except Exception:
+            log.exception("account/recurring write failed for draft %s", draft_id)
+            await self._drafts.save_action(draft)
+            await self._bot.answer_callback_query(cq_id, "No pude guardarlo, intenta de nuevo")
+            await self._bot.edit_message_text(
+                chat_id,
+                bot_msg_id,
+                "No pude guardarlo en Firefly. Puedes reintentar.\n\n" + draft.summary(),
+                reply_markup=action_keyboard(draft.draft_id),
+            )
+            return
+        await self._bot.answer_callback_query(cq_id, "Listo")
+        await self._bot.edit_message_text(chat_id, bot_msg_id, f"{done}\n\n{draft.summary()}")
+
     async def _propose_budget(self, chat_id: int, message_id: int, p: ProposedBudget) -> str:
         from headless_et.agent.primitives import money
         from headless_et.budgets import month_bounds
@@ -353,7 +534,7 @@ class TelegramExpenseService:
         try:
             start, end = month_bounds(self._today())
             for plan in await self._budgets.plans(start, end):
-                if same_name(plan.name, p.name):
+                if same_name(plan.name, budget_name(p.name, p.group)):
                     previous = money(plan.amount, plan.currency)
                     break
         except Exception:
@@ -361,7 +542,8 @@ class TelegramExpenseService:
         draft = BudgetDraft(
             draft_id=secrets.token_urlsafe(9),
             chat_id=chat_id,
-            name=p.name,
+            name=budget_name(p.name, p.group),
+            group=p.group,
             amount=p.amount,
             currency=p.currency,
             previous=previous,
@@ -477,10 +659,7 @@ class TelegramExpenseService:
             details=proposal.details,
         )
         draft = await self._save_draft(draft)
-        await show(
-            f"¿Registro este gasto?\n\n{draft_summary(draft)}",
-            confirm_keyboard(draft.draft_id),
-        )
+        await show(f"¿Registro este gasto?\n\n{draft_summary(draft)}", draft_keyboard(draft))
         return True
 
     async def _handle_callback(self, cq: dict[str, Any]) -> None:
@@ -497,6 +676,12 @@ class TelegramExpenseService:
         if action in (BUDGET_OK, BUDGET_NO):
             await self._handle_budget_callback(cq_id, chat_id, bot_msg_id, action, draft_id)
             return
+        if action in (ACTION_OK, ACTION_NO):
+            await self._handle_action_callback(cq_id, chat_id, bot_msg_id, action, draft_id)
+            return
+        if action == SET_GROUP:
+            await self._handle_set_group(cq_id, chat_id, bot_msg_id, draft_id, arg)
+            return
         if action == CANCEL:
             await self._drafts.delete(draft_id)
             await self._bot.answer_callback_query(cq_id, "Cancelado")
@@ -504,7 +689,7 @@ class TelegramExpenseService:
                 chat_id, bot_msg_id, "Borrador descartado. No registré nada."
             )
             return
-        if action not in (CONFIRM, AS_NEW, IS_EXISTING):
+        if action not in (CONFIRM, AS_NEW, IS_EXISTING, CONFIRM_IN_GROUP):
             await self._bot.answer_callback_query(cq_id)
             return
 
@@ -519,6 +704,15 @@ class TelegramExpenseService:
                 "Este borrador expiró o ya fue procesado. Envíame el gasto de nuevo.",
             )
             return
+
+        if action == CONFIRM_IN_GROUP and self._groups is not None:
+            try:
+                draft = await self._regroup(draft, arg)
+            except Exception:
+                log.exception("could not set group %r on %s", arg, draft.draft_id)
+                await self._drafts.restore(draft)
+                await self._bot.answer_callback_query(cq_id, "No pude cambiar el grupo")
+                return
 
         try:
             if action == AS_NEW:
@@ -536,7 +730,7 @@ class TelegramExpenseService:
                 bot_msg_id,
                 "No pude registrar el gasto en el libro. Puedes reintentar.\n\n"
                 + draft_summary(draft),
-                reply_markup=confirm_keyboard(draft.draft_id),
+                reply_markup=draft_keyboard(draft),
             )
             return
 
@@ -559,4 +753,26 @@ class TelegramExpenseService:
             chat_id,
             bot_msg_id,
             f"{_done_text(result)}\n\n" + draft_summary(draft, with_details=False),
+        )
+
+    async def _handle_set_group(
+        self, cq_id: str, chat_id: int, bot_msg_id: int | None, draft_id: str, group: str
+    ) -> None:
+        draft = await self._drafts.get(draft_id)
+        if draft is None or draft.chat_id != chat_id or self._groups is None:
+            await self._bot.answer_callback_query(cq_id, "Este borrador ya no está disponible")
+            return
+        try:
+            draft = await self._regroup(draft, group)
+        except Exception:
+            log.exception("could not set group %r on %s", group, draft_id)
+            await self._bot.answer_callback_query(cq_id, "No pude cambiar el grupo")
+            return
+        await self._drafts.save(draft)
+        await self._bot.answer_callback_query(cq_id, label(draft.group))
+        await self._bot.edit_message_text(
+            chat_id,
+            bot_msg_id,
+            f"¿Registro este gasto?\n\n{draft_summary(draft)}",
+            reply_markup=draft_keyboard(draft),
         )

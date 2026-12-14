@@ -22,7 +22,11 @@ def counts_against(m: Movement, plan: BudgetPlan) -> bool:
         return False
     if m.budget:
         return same_name(m.budget, plan.name)
-    return same_name(m.category, plan.name)
+    # By category only within the budget's group: «Supermercado (Familiar)» takes the familiar
+    # accounts' «Supermercado» spending, and «Supermercado» the personal ones.
+    if m.group is not None and m.group != plan.group:
+        return False
+    return same_name(m.category, plan.base_name)
 
 
 @dataclass(frozen=True)
@@ -55,6 +59,7 @@ class BudgetStatus:
         cur = self.plan.currency
         out: dict[str, str | None] = {
             "budget": self.plan.name,
+            "group": self.plan.group,
             "period": f"{self.plan.start.isoformat()} a {self.plan.end.isoformat()}",
             "amount": money(self.plan.amount, cur),
             "spent": money(self.spent, cur),
