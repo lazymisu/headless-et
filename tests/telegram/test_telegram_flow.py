@@ -295,6 +295,26 @@ def test_simple_expense_takes_the_fast_path():
     assert "¿Registro este gasto?" in bot.sent[-1]["text"]
 
 
+ACCOUNT_ORDER = "borra las 2 cuentas actuales y crea dos nuevas llamadas Personal y Familiar"
+
+
+def test_account_instruction_goes_to_the_agent_not_to_an_expense_draft():
+    agent = FakeAgent("Te dejé los borradores para confirmar.")
+    post, bot, ledger = make_env(agent)
+    post(text_msg(ACCOUNT_ORDER))
+    assert agent.calls == [ACCOUNT_ORDER]
+    assert all("¿Registro este gasto?" not in m["text"] for m in bot.sent)
+    assert ledger.written == {}
+
+
+def test_account_instruction_without_agent_gets_help_not_a_draft(env):
+    post, bot, ledger = env
+    post(text_msg(ACCOUNT_ORDER))
+    assert "No pude entender" in bot.sent[-1]["text"]
+    assert bot.sent[-1]["reply_markup"] is None
+    assert ledger.written == {}
+
+
 def test_agent_drafts_still_need_confirmation():
     agent = FakeAgent(
         "Te dejé los borradores.", propose=[("45", "estacionamiento"), ("12", "propina")]

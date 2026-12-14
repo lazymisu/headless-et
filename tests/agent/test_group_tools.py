@@ -67,7 +67,7 @@ class Recorder:
         return "borrador enviado"
 
 
-def make_ctx(*texts, recurrences=None, accounts=None, budgets=None):
+def make_ctx(*texts, recurrences=None, accounts=None, budgets=None, counts=None):
     book = InMemoryAccountBook(
         accounts
         if accounts is not None
@@ -77,6 +77,7 @@ def make_ctx(*texts, recurrences=None, accounts=None, budgets=None):
             acc("4", "Visa Casa", "familiar", "-200", role="ccAsset"),
         ],
         recurrences or [],
+        transaction_counts=counts,
     )
     rec = Recorder()
     ctx = TurnContext(
@@ -289,3 +290,71 @@ async def test_account_proposals():
     await call("propose_account_group", {"account": "BCP", "group": "familiar"}, ctx)
     assert [type(s).__name__ for s in rec.specs] == ["NewAccount", "AccountGroupChange"]
     assert rec.specs[1].previous_group == "personal"
+
+
+async def test_account_change_renames_and_archives():
+    ctx, rec = make_ctx("renombra BCP a Personal", counts={"1": 12})
+    await call(
+        "propose_account_change",
+        {"account": "BCP", "action": "rename", "new_name": "Personal"},
+        ctx,
+    )
+    await call("propose_account_change", {"account": "Interbank", "action": "archive"}, ctx)
+    assert [(s.action, s.account_id, s.new_name) for s in rec.specs] == [
+        ("rename", "1", "Personal"),
+        ("archive", "3", None),
+    ]
+    assert "BCP → Personal" in rec.specs[0].summary()
+    with pytest.raises(ToolError, match="nombre nuevo"):
+        await run_tool("propose_account_change", {"account": "BCP", "action": "rename"}, VIEW, ctx)
+    with pytest.raises(ToolError, match="ya existe otra"):
+        await run_tool(
+            "propose_account_change",
+            {"account": "BCP", "action": "rename", "new_name": "visa casa"},
+            VIEW,
+            ctx,
+        )
+
+
+async def test_deleting_an_account_with_history_needs_explicit_consent():
+    ctx, rec = make_ctx(
+        "borra las 2 cuentas actuales y crea dos nuevas llamadas Personal y Familiar",
+        counts={"1": 12},
+    )
+    with pytest.raises(ToolError, match="12 movimiento"):
+        await run_tool("propose_account_change", {"account": "BCP", "action": "delete"}, VIEW, ctx)
+    assert rec.specs == []
+    # Without movements there is nothing to lose.
+    await call("propose_account_change", {"account": "Visa Casa", "action": "delete"}, ctx)
+    assert "No tiene movimientos" in rec.specs[-1].summary()
+    # The person insisted, knowing the history goes too: the draft warns again.
+    await call(
+        "propose_account_change",
+        {"account": "BCP", "action": "delete", "delete_history": True},
+        ctx,
+    )
+    assert rec.specs[-1].transactions == 12
+    assert "⚠️ Tiene 12 movimiento(s)" in rec.specs[-1].summary()
+
+
+async def test_replacing_accounts_by_renaming_and_creating():
+    """«borra las 2 cuentas y crea Personal y Familiar» done the safe way."""
+    ctx, rec = make_ctx(
+        "borra las 2 cuentas actuales y crea dos nuevas llamadas Personal y Familiar",
+        accounts=[acc("1", "Cuenta principal", "personal", "500")],
+        counts={"1": 30},
+    )
+    await call(
+        "propose_account_change",
+        {"account": "Cuenta principal", "action": "rename", "new_name": "Personal"},
+        ctx,
+    )
+    await call("propose_account", {"name": "Familiar", "group": "familiar", "main": True}, ctx)
+    assert [type(s).__name__ for s in rec.specs] == ["AccountChange", "NewAccount"]
+    book = ctx.book
+    await book.change_account(rec.specs[0])
+    await book.create_account(rec.specs[1])
+    assert {a.name: a.group for a in await book.accounts()} == {
+        "Personal": "personal",
+        "Familiar": "familiar",
+    }

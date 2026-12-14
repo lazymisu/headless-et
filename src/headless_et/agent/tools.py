@@ -14,6 +14,7 @@ from pydantic import Field, ValidationError
 from headless_et.accounts import (
     GROUPS,
     AccountBook,
+    AccountChange,
     AccountGroupChange,
     Group,
     NewAccount,
@@ -489,6 +490,35 @@ TOOLS += [
         },
     },
     {
+        "name": "propose_account_change",
+        "description": (
+            "Prepara un BORRADOR para renombrar (rename + new_name), archivar (archive: deja de "
+            "verse y de usarse, pero sus movimientos se quedan) o eliminar (delete) una cuenta de "
+            "activo existente. Solo cambia al confirmar. Si la persona pide borrar una cuenta que "
+            "tiene movimientos, la herramienta se niega y te dice cuántos tiene: explícaselo y "
+            "ofrece renombrarla o archivarla; solo si insiste en borrarla con todo, vuelve a "
+            "llamarla con delete_history=true. Para «borra mis cuentas y crea X e Y», si las "
+            "cuentas tienen historial, renombrarlas suele ser lo que la persona quiere."
+        ),
+        "input_schema": {
+            "type": "object",
+            "additionalProperties": False,
+            "required": ["account", "action"],
+            "properties": {
+                "account": {"type": "string", "description": "Id o nombre de la cuenta."},
+                "action": {"type": "string", "enum": ["rename", "archive", "delete"]},
+                "new_name": {"type": "string", "description": "Solo rename."},
+                "delete_history": {
+                    "type": "boolean",
+                    "description": (
+                        "Solo delete: la persona aceptó borrar también los movimientos de la "
+                        "cuenta."
+                    ),
+                },
+            },
+        },
+    },
+    {
         "name": "list_recurring",
         "description": (
             "Lista los gastos e ingresos recurrentes que Firefly registra solo (alquiler, "
@@ -566,7 +596,7 @@ TOOLS += [
 
 @dataclass(frozen=True)
 class ProposedAction:
-    spec: NewAccount | AccountGroupChange | NewRecurring | RecurringChange
+    spec: NewAccount | AccountGroupChange | AccountChange | NewRecurring | RecurringChange
 
 
 ActionProposer = Callable[[ProposedAction], Awaitable[str]]
@@ -594,6 +624,13 @@ class AccountGroupInput(p._Input):
     account: str = Field(min_length=1)
     group: Group
     main: bool = False
+
+
+class AccountChangeInput(p._Input):
+    account: str = Field(min_length=1)
+    action: str = Field(pattern="^(rename|archive|delete)$")
+    new_name: str | None = Field(default=None, max_length=80)
+    delete_history: bool = False
 
 
 class RecurringProposalInput(p._Input):
@@ -717,6 +754,41 @@ async def _propose_account_group(raw: dict[str, Any], ctx: TurnContext) -> Any:
     return await _send(ctx, spec)
 
 
+async def _propose_account_change(raw: dict[str, Any], ctx: TurnContext) -> Any:
+    args = AccountChangeInput.model_validate(raw)
+    book = _book(ctx)
+    account = await _find_account(book, args.account)
+    new_name = (args.new_name or "").strip() or None
+    count = 0
+    if args.action == "rename":
+        if new_name is None:
+            raise ToolError("falta el nombre nuevo (new_name)")
+        if p._fold(new_name) == p._fold(account.name):
+            raise ToolError(f"la cuenta ya se llama «{account.name}»")
+        if any(
+            p._fold(a.name) == p._fold(new_name) and a.id != account.id
+            for a in await book.accounts()
+        ):
+            raise ToolError(f"ya existe otra cuenta llamada «{new_name}»")
+    elif args.action == "delete":
+        count = await book.transaction_count(account.id)
+        if count and not args.delete_history:
+            raise ToolError(
+                f"la cuenta {account.name} tiene {count} movimiento(s) y borrarla los borra "
+                "también. No preparé nada: explícaselo y ofrécele renombrarla o archivarla "
+                "(se conserva el historial). Solo si insiste en borrarla con todo, llama de nuevo "
+                "con delete_history=true."
+            )
+    spec = AccountChange(
+        account_id=account.id,
+        account_name=account.name,
+        action=args.action,  # type: ignore[arg-type]
+        new_name=new_name if args.action == "rename" else None,
+        transactions=count,
+    )
+    return await _send(ctx, spec)
+
+
 async def _list_recurring(raw: dict[str, Any], ctx: TurnContext) -> Any:
     args = RecurringListInput.model_validate(raw)
     items = [
@@ -815,6 +887,7 @@ _ACCOUNT_TOOLS: dict[str, Callable[[dict[str, Any], TurnContext], Awaitable[Any]
     "list_accounts": _list_accounts,
     "propose_account": _propose_account,
     "propose_account_group": _propose_account_group,
+    "propose_account_change": _propose_account_change,
     "list_recurring": _list_recurring,
     "propose_recurring": _propose_recurring,
     "propose_recurring_change": _propose_recurring_change,

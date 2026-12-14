@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field
 
 from headless_et.accounts.groups import Group
 from headless_et.accounts.specs import (
+    AccountChange,
     AccountGroupChange,
     NewAccount,
     NewRecurring,
@@ -97,14 +98,18 @@ class ActionDraft(BaseModel):
     chat_id: int
     new_account: NewAccount | None = None
     account_group: AccountGroupChange | None = None
+    account_change: AccountChange | None = None
     new_recurring: NewRecurring | None = None
     recurring_change: RecurringChange | None = None
 
     @property
-    def spec(self) -> NewAccount | AccountGroupChange | NewRecurring | RecurringChange:
+    def spec(
+        self,
+    ) -> NewAccount | AccountGroupChange | AccountChange | NewRecurring | RecurringChange:
         for value in (
             self.new_account,
             self.account_group,
+            self.account_change,
             self.new_recurring,
             self.recurring_change,
         ):

@@ -21,6 +21,7 @@ from .groups import (
 )
 from .guess import GroupGuess, GroupGuesser
 from .specs import (
+    AccountChange,
     AccountGroupChange,
     NewAccount,
     NewRecurring,
@@ -33,6 +34,7 @@ __all__ = [
     "DEFAULT_GROUP",
     "GROUPS",
     "AccountBook",
+    "AccountChange",
     "AccountDirectory",
     "AccountGroupChange",
     "FireflyAccountBook",

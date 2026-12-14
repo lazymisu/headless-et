@@ -351,6 +351,18 @@ class FireflyClient:
         body = await self._request("PUT", f"/accounts/{account_id}", json=payload)
         return Account.from_api(body["data"])
 
+    async def delete_account(self, account_id: str) -> None:
+        """``DELETE /accounts/{id}``. Firefly deletes the account's transactions too."""
+        await self._request("DELETE", f"/accounts/{account_id}")
+
+    async def count_account_transactions(self, account_id: str) -> int:
+        """How many transactions touch the account (from the pagination total)."""
+        body = await self._request(
+            "GET", f"/accounts/{account_id}/transactions", params={"limit": 1, "page": 1}
+        )
+        total = body.get("meta", {}).get("pagination", {}).get("total")
+        return int(total) if total is not None else len(body.get("data", []))
+
     async def find_or_create_account(self, name: str, type: str) -> Account:
         """Expense or revenue account called ``name`` (case-insensitive), created if missing.
 

@@ -88,6 +88,40 @@ class AccountGroupChange(BaseModel):
         return "\n".join(lines)
 
 
+AccountAction = Literal["rename", "archive", "delete"]
+
+
+class AccountChange(BaseModel):
+    """Rename, archive (hide, keeping its history) or delete an asset account."""
+
+    account_id: str
+    account_name: str
+    action: AccountAction
+    new_name: str | None = Field(default=None, min_length=1, max_length=80)
+    transactions: int = 0
+    """How many movements the account has, to warn before deleting it."""
+
+    def summary(self) -> str:
+        match self.action:
+            case "rename":
+                return f"Renombrar la cuenta: {self.account_name} → {self.new_name}"
+            case "archive":
+                return (
+                    f"Archivar la cuenta: {self.account_name}\n"
+                    "Deja de aparecer y de usarse para gastos nuevos; sus movimientos se quedan "
+                    "en el libro."
+                )
+        lines = [f"Eliminar la cuenta: {self.account_name}"]
+        if self.transactions:
+            lines.append(
+                f"⚠️ Tiene {self.transactions} movimiento(s): Firefly los borrará también y "
+                "no se puede deshacer."
+            )
+        else:
+            lines.append("No tiene movimientos.")
+        return "\n".join(lines)
+
+
 class NewRecurring(BaseModel):
     kind: Literal["expense", "income"]
     description: str = Field(min_length=1, max_length=120)

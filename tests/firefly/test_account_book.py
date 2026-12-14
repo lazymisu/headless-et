@@ -7,6 +7,7 @@ from decimal import Decimal
 import pytest
 
 from headless_et.accounts import (
+    AccountChange,
     AccountGroupChange,
     FireflyAccountBook,
     NewAccount,
@@ -89,6 +90,33 @@ async def test_move_account_to_family_group(client, fake):
     )
     assert fake.accounts["1"]["notes"] == "grupo: familiar"
     assert {a.id: a.group for a in await b.accounts()}["1"] == "familiar"
+
+
+async def test_rename_archive_and_delete_accounts(client, fake):
+    personal, familiar, card = seed(fake)
+    fake.add(date=date(2026, 12, 4), amount="80", description="mercado", source_id=familiar)
+    fake.add(date=date(2026, 12, 5), amount="20", description="taxi", source_id=familiar)
+    fake.add(date=date(2026, 12, 6), amount="10", description="pan", source_id=personal)
+    b = book(client)
+    assert await b.transaction_count(familiar) == 2
+    assert await b.transaction_count(card) == 0
+
+    await b.change_account(
+        AccountChange(account_id=personal, account_name="BCP", action="rename", new_name="Personal")
+    )
+    assert fake.accounts[personal]["name"] == "Personal"
+    # Only the name changes: the group in the notes stays as it was.
+    assert json.loads(fake.requests[-1].content) == {"name": "Personal"}
+
+    await b.change_account(
+        AccountChange(account_id=familiar, account_name="Interbank Casa", action="archive")
+    )
+    assert fake.accounts[familiar]["active"] is False
+    assert len(fake.groups) == 3  # archiving keeps the history
+
+    await b.change_account(AccountChange(account_id=card, account_name="Visa", action="delete"))
+    assert card not in fake.accounts
+    assert [a.name for a in await b.accounts()] == ["Personal"]
 
 
 async def test_create_monthly_expense_recurrence(client, fake):
