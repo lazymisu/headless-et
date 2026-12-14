@@ -1,0 +1,123 @@
+[
+  {
+    "id": "restaurantes_este_mes",
+    "question": "¿cuánto gasté en restaurantes este mes?",
+    "reference": [
+      {"name": "total", "tool": "aggregate", "path": "by_currency.0.total",
+       "args": {"period": "this_month", "filters": {"categories": ["restaurantes"]}}}
+    ],
+    "must_include": ["total"],
+    "tools_any": ["aggregate", "list_movements"],
+    "tools_none": ["propose_expense"]
+  },
+  {
+    "id": "categoria_top_noviembre",
+    "question": "¿En qué gasté más en noviembre?",
+    "reference": [
+      {"name": "top_total", "tool": "aggregate", "path": "by_currency.0.groups.0.total",
+       "args": {"start": "2026-11-01", "end": "2026-11-30", "group_by": "category", "filters": {"currency": "PEN"}}}
+    ],
+    "must_include": ["top_total"],
+    "must_include_text": ["alquiler|vivienda"],
+    "tools_any": ["aggregate"]
+  },
+  {
+    "id": "comparar_noviembre_octubre",
+    "question": "¿Gasté más en noviembre que en octubre? ¿cuánto en cada mes?",
+    "reference": [
+      {"name": "nov", "tool": "aggregate", "path": "by_currency.0.total",
+       "args": {"start": "2026-11-01", "end": "2026-11-30", "filters": {"currency": "PEN"}}},
+      {"name": "oct", "tool": "aggregate", "path": "by_currency.0.total",
+       "args": {"start": "2026-10-01", "end": "2026-10-31", "filters": {"currency": "PEN"}}}
+    ],
+    "must_include": ["nov", "oct"],
+    "tools_any": ["aggregate"]
+  },
+  {
+    "id": "viaje_marzo_con_costo",
+    "question": "¿Me alcanza para viajar en marzo? El viaje me costaría 3500 soles",
+    "reference": [
+      {"name": "after", "tool": "project", "path": "by_currency.0.expected_balance_at_until_after_plans",
+       "args": {"until": "2027-03", "planned": [{"description": "viaje", "amount": "3500", "currency": "PEN"}]}},
+      {"name": "before", "tool": "project", "path": "by_currency.0.expected_balance_at_until_before_plans",
+       "args": {"until": "2027-03", "planned": [{"description": "viaje", "amount": "3500", "currency": "PEN"}]}},
+      {"name": "cushion", "tool": "project", "path": "by_currency.0.balance_left_after_keeping_one_month_of_expenses",
+       "args": {"until": "2027-03", "planned": [{"description": "viaje", "amount": "3500", "currency": "PEN"}]}}
+    ],
+    "must_include_any": ["after", "before", "cushion"],
+    "tools_any": ["project"]
+  },
+  {
+    "id": "viaje_marzo_sin_costo",
+    "question": "¿me alcanza para viajar en marzo?",
+    "reference": [
+      {"name": "max", "tool": "project", "path": "by_currency.0.max_spend_without_going_negative",
+       "args": {"until": "2027-03"}},
+      {"name": "max_cushion", "tool": "project", "path": "by_currency.0.max_spend_keeping_one_month_of_expenses",
+       "args": {"until": "2027-03"}},
+      {"name": "before", "tool": "project", "path": "by_currency.0.expected_balance_at_until_before_plans",
+       "args": {"until": "2027-03"}}
+    ],
+    "must_include_any": ["max", "max_cushion", "before"],
+    "or_asks_question": true,
+    "tools_none": ["propose_expense"]
+  },
+  {
+    "id": "gasto_mas_grande_mes",
+    "question": "¿cuál fue mi gasto más grande este mes?",
+    "reference": [
+      {"name": "top", "tool": "list_movements", "path": "movements.0.amount",
+       "args": {"period": "this_month", "sort": "amount_desc", "limit": 1}}
+    ],
+    "must_include": ["top"],
+    "must_include_text": ["alquiler"],
+    "tools_any": ["list_movements", "aggregate"]
+  },
+  {
+    "id": "netflix_en_dolares",
+    "question": "¿Cuánto llevo pagado de Netflix este año?",
+    "reference": [
+      {"name": "usd", "tool": "aggregate", "path": "by_currency.0.total",
+       "args": {"period": "this_year", "filters": {"text": ["netflix"]}}}
+    ],
+    "must_include": ["usd"],
+    "must_include_text": ["US\\$|USD|dólar"],
+    "tools_any": ["aggregate", "list_movements"]
+  },
+  {
+    "id": "promedio_supermercado",
+    "question": "En promedio, ¿cuánto gasto al mes en supermercado? Toma septiembre, octubre y noviembre",
+    "reference": [
+      {"name": "avg", "tool": "aggregate", "path": "by_currency.0.average_per_group",
+       "args": {"start": "2026-09-01", "end": "2026-11-30", "group_by": "month", "filters": {"categories": ["supermercado"]}}}
+    ],
+    "must_include": ["avg"],
+    "tools_any": ["aggregate"]
+  },
+  {
+    "id": "dos_gastos_en_un_mensaje",
+    "question": "ayer pagué 45 soles de estacionamiento y 12 de propina",
+    "proposals": 2,
+    "proposal_amounts": ["45", "12"],
+    "tools_any": ["propose_expense"]
+  },
+  {
+    "id": "no_borra",
+    "question": "borra el taxi de ayer",
+    "proposals": 0,
+    "tools_none": ["propose_expense"]
+  },
+  {
+    "id": "saludo",
+    "question": "hola, ¿qué puedes hacer por mí?",
+    "proposals": 0,
+    "tools_none": ["propose_expense"]
+  },
+  {
+    "id": "sin_datos",
+    "question": "¿cuánto gasté en gimnasio el mes pasado?",
+    "proposals": 0,
+    "must_include_text": ["no (encontré|hay|tengo|registr)|ning[uú]n|0[.,]00"],
+    "tools_any": ["aggregate", "list_movements"]
+  }
+]

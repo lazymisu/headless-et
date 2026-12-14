@@ -13,6 +13,7 @@ No LLM here: the amount always comes from the text the user typed.
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation
@@ -145,3 +146,43 @@ def parse_expense(text: str, *, today: date, default_currency: str) -> ParsedExp
         raise ParseError("falta la descripción")
 
     return ParsedExpense(amount=amount, currency=currency, description=description, date=when)
+
+
+_QUESTION_STARTS = (
+    "cuanto",
+    "cuanta",
+    "que ",
+    "como ",
+    "cual",
+    "cuando",
+    "donde",
+    "por que",
+    "porque",
+    "me alcanza",
+    "alcanza",
+    "puedo",
+    "podre",
+    "dime",
+    "muestrame",
+    "ensename",
+    "lista",
+    "resume",
+    "resumen",
+    "compara",
+    "en que",
+    "hay ",
+    "tengo",
+    "debo",
+    "quiero saber",
+    "ayudame",
+    "analiza",
+)
+
+
+def looks_like_question(text: str) -> bool:
+    """Questions go to the agent even if they contain a number («¿cuánto gasté en 3 meses?»)."""
+    folded = "".join(
+        c for c in unicodedata.normalize("NFKD", text) if not unicodedata.combining(c)
+    ).casefold()
+    folded = folded.strip().lstrip("¿¡ ")
+    return "?" in text or "¿" in text or folded.startswith(_QUESTION_STARTS)

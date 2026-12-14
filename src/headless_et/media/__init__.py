@@ -1,11 +1,17 @@
 """Media ingestion: receipt photos (Claude vision) and voice notes (Whisper).
 
-Nothing here writes to the ledger. Each reader turns a file into the same kind of
-proposal the text parser produces; the Telegram flow shows it as a draft and only writes
-after the user confirms.
+Nothing here writes to the ledger. A photo becomes an expense proposal; a voice note becomes
+text that the Telegram flow handles exactly like a typed message (parser, else the agent).
+Every expense is shown as a draft and only written after the user confirms.
 """
 
-from headless_et.media.ingest import MediaIngestor, MediaProposal, MediaRejected, media_kind
+from headless_et.media.ingest import (
+    MediaIngestor,
+    MediaProposal,
+    MediaRejected,
+    Transcript,
+    media_kind,
+)
 from headless_et.media.receipts import (
     ClaudeReceiptExtractor,
     ReceiptExtraction,
@@ -31,6 +37,7 @@ __all__ = [
     "ReceiptExtractor",
     "ReceiptReading",
     "Transcriber",
+    "Transcript",
     "TranscriptionError",
     "check_receipt",
     "media_kind",

@@ -20,7 +20,7 @@ from headless_et.telegram.service import TelegramExpenseService
 from headless_et.telegram.settings import TelegramSettings
 
 sys.path.insert(0, str(Path(__file__).parents[1] / "telegram"))
-from test_telegram_flow import CHAT, SECRET, FakeBot, FakeLedger, tap
+from test_telegram_flow import CHAT, SECRET, FakeAgent, FakeBot, FakeLedger, tap
 
 PHOTO_SIZES = [
     {"file_id": "small", "file_size": 1_000, "width": 90, "height": 160},
@@ -61,7 +61,7 @@ class FakeTranscriber:
 
 @pytest.fixture
 def make_env():
-    def build(*, extractor=None, transcriber=None, media=True):
+    def build(*, extractor=None, transcriber=None, media=True, agent=None):
         bot, ledger, files = FakeBot(), FakeLedger(), FakeFiles()
         ingestor = (
             MediaIngestor(
@@ -81,6 +81,7 @@ def make_env():
             drafts=DraftStore(fakeredis.FakeAsyncRedis(), ttl_seconds=60),
             ledger=ledger,
             today=lambda: date(2026, 12, 13),
+            agent=agent,
             media=ingestor,
         )
         app = FastAPI()
@@ -189,28 +190,64 @@ def test_voice_note_goes_through_text_parser(make_env):
     transcriber = FakeTranscriber("Almuerzo 25 soles ayer.")
     post, bot, ledger, _ = make_env(transcriber=transcriber)
     post(voice_msg(message_id=20))
-    assert bot.sent[-1]["text"].startswith("🎙️")
+    assert bot.sent[0]["text"].startswith("🎙️ Escuchando")
     assert transcriber.calls == [("nota-de-voz-20.ogg", "audio/ogg")]
-    text = bot.edits[-1]["text"]
-    assert "Escuché: «Almuerzo 25 soles ayer.»" in text
-    assert "S/ 25.00" in text and "12/12/2026" in text
+    assert bot.edits[-1]["text"] == "🎙️ Escuché: «Almuerzo 25 soles ayer.»"
+    draft_msg = bot.sent[-1]
+    assert "¿Registro este gasto?" in draft_msg["text"]
+    assert "S/ 25.00" in draft_msg["text"] and "12/12/2026" in draft_msg["text"]
 
-    post(tap(last_draft_button(bot)))
+    data = draft_msg["reply_markup"]["inline_keyboard"][0][0]["callback_data"]
+    post(tap(data))
     ((_id, draft),) = ledger.written.values()
     assert draft.description == "Almuerzo" and draft.amount == Decimal(25)
     assert draft.source == "voice" and "nota-de-voz" in draft.tags
+    assert draft.evidence.file_id == "voice1"
     assert draft.source_text == "nota de voz: «Almuerzo 25 soles ayer.»"
 
 
-def test_voice_without_amount_or_failing_stt(make_env):
+def test_voice_question_reaches_the_agent(make_env):
+    # Real case: a spoken question has no amount, so the parser alone said "no encontré un monto".
+    agent = FakeAgent("Tu último gasto fue Tambo+ por S/ 23.60 el 12/12.")
+    question = "puedes decirme cuál es el último gasto que tengo registrado"
+    post, bot, ledger, _ = make_env(transcriber=FakeTranscriber(question), agent=agent)
+    post(voice_msg())
+    assert agent.calls == [question]
+    assert bot.sent[-1]["text"] == "Tu último gasto fue Tambo+ por S/ 23.60 el 12/12."
+    assert ledger.written == {}
+
+
+def test_voice_expenses_proposed_by_agent_keep_the_audio(make_env):
+    agent = FakeAgent("Te dejé dos borradores.", propose=[("12", "taxi"), ("30", "cena")])
+    text = "ayer gasté 12 en taxi y 30 en la cena"
+    post, bot, ledger, _ = make_env(transcriber=FakeTranscriber(text), agent=agent)
+    post(voice_msg(message_id=21))
+    assert agent.calls == [text]
+    drafts = [m for m in bot.sent if "¿Registro este gasto?" in m["text"]]
+    assert len(drafts) == 2
+    data = drafts[0]["reply_markup"]["inline_keyboard"][0][0]["callback_data"]
+    post(tap(data))
+    ((_id, draft),) = ledger.written.values()
+    assert draft.source == "voice" and draft.evidence.file_id == "voice1"
+    assert draft.proposed_by_agent
+
+
+def test_voice_without_amount_and_no_agent_explains(make_env):
     post, bot, ledger, _ = make_env(transcriber=FakeTranscriber("hola, ¿cómo estás?"))
     post(voice_msg())
-    assert "Escuché: «hola, ¿cómo estás?», pero no pude entender" in bot.edits[-1]["text"]
+    assert bot.edits[-1]["text"] == "🎙️ Escuché: «hola, ¿cómo estás?»"
+    assert "No pude entender el gasto" in bot.sent[-1]["text"]
+    assert ledger.written == {}
 
-    post, bot, ledger, _ = make_env(transcriber=FakeTranscriber(error=TranscriptionError("x")))
+
+def test_failing_stt_creates_nothing(make_env):
+    agent = FakeAgent()
+    post, bot, ledger, _ = make_env(
+        transcriber=FakeTranscriber(error=TranscriptionError("x")), agent=agent
+    )
     post(voice_msg())
     assert "No pude transcribir" in bot.edits[-1]["text"]
-    assert ledger.written == {}
+    assert agent.calls == [] and ledger.written == {}
 
 
 def test_without_media_configured_photos_get_text_only_help(make_env):

@@ -1,12 +1,14 @@
 # Fotos de recibos y notas de voz
 
-Este módulo convierte un archivo de Telegram en la misma propuesta de gasto que produce el
-parser de texto. Nada aquí escribe en el ledger: el flujo de Telegram muestra un borrador y
-solo registra cuando el usuario toca «Registrar».
+Este módulo lee los archivos de Telegram. Una foto se convierte en una propuesta de gasto; una
+nota de voz se convierte en texto, que el flujo de Telegram trata **exactamente igual que un
+mensaje escrito**: si el parser entiende un gasto, borrador; si no (o si es una pregunta), va al
+agente. Nada aquí escribe en el ledger: todo gasto es un borrador que el usuario confirma.
 
 ```
 foto  → descarga (Bot API) → Claude visión (salida estructurada) → check_receipt → borrador
-voz   → descarga (Bot API) → Whisper (/audio/transcriptions) → parse_expense → borrador
+voz   → descarga (Bot API) → Whisper (/audio/transcriptions) → mismo camino que el texto
+        (parser → borrador, o agente → respuesta / borradores)
 confirmar → Firefly (create-or-enrich) → adjunta la foto/audio al movimiento
 ```
 
@@ -36,8 +38,9 @@ Un único cliente para cualquier servidor compatible con `POST /v1/audio/transcr
 
 `TRANSCRIPTION_BASE_URL` y `TRANSCRIPTION_MODEL` sobreescriben los valores por defecto (por
 ejemplo, para apuntar a un servidor Whisper en otra máquina del homelab).
-La transcripción pasa por el mismo parser determinista que los mensajes de texto, así que el
-monto sale de lo que el usuario dijo, no de un LLM.
+La transcripción sigue el mismo camino que un mensaje escrito: parser determinista primero y,
+si no es un gasto simple, el agente. Los borradores que salgan de una nota de voz (también los
+que proponga el agente) llevan el audio como evidencia.
 
 ## Evidencia
 

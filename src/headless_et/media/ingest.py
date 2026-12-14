@@ -1,4 +1,4 @@
-"""Turn a Telegram photo or voice message into an expense proposal for the draft flow."""
+"""Read Telegram photos (receipt -> expense proposal) and voice notes (-> transcript)."""
 
 from __future__ import annotations
 
@@ -19,7 +19,6 @@ from headless_et.media.receipts import (
 from headless_et.media.telegram_files import FileSource, FileTooLarge
 from headless_et.media.transcription import Transcriber, TranscriptionError
 from headless_et.telegram.models import Evidence
-from headless_et.telegram.parser import ParseError, parse_expense
 
 log = logging.getLogger(__name__)
 
@@ -46,11 +45,17 @@ class MediaProposal:
     date: date
     source: MediaKind
     source_text: str
-    """What goes to the Firefly notes: the transcript, or a summary of the receipt."""
+    """What goes to the Firefly notes: a summary of the receipt."""
     evidence: Evidence
     merchant: str | None = None
     details: list[str] = field(default_factory=list)
-    """Extra lines for the draft message (items, transcript, warnings)."""
+    """Extra lines for the draft message (items, warnings)."""
+
+
+@dataclass(frozen=True)
+class Transcript:
+    text: str
+    evidence: Evidence
 
 
 class MediaRejected(Exception):
@@ -112,13 +117,10 @@ class MediaIngestor:
             raise MediaRejected("El archivo es demasiado grande para leerlo.") from exc
 
     async def read(self, message: dict[str, Any], *, today: date) -> MediaProposal:
-        kind = media_kind(message)
-        if kind is None or not self.can_read(kind):
+        """Receipt photo -> checked expense proposal."""
+        if media_kind(message) != "photo" or self._receipts is None:
             raise MediaRejected("Todavía no puedo leer este tipo de archivo.")
-        evidence = _evidence(message, kind)
-        if kind == "photo":
-            return await self._read_receipt(message, evidence, today)
-        return await self._read_voice(evidence, today)
+        return await self._read_receipt(message, _evidence(message, "photo"), today)
 
     async def _read_receipt(
         self, message: dict[str, Any], evidence: Evidence, today: date
@@ -173,8 +175,11 @@ class MediaIngestor:
             details=details,
         )
 
-    async def _read_voice(self, evidence: Evidence, today: date) -> MediaProposal:
-        assert self._transcriber is not None
+    async def transcribe(self, message: dict[str, Any]) -> Transcript:
+        """Voice note -> text. The caller sends it down the same path as typed text."""
+        if media_kind(message) != "voice" or self._transcriber is None:
+            raise MediaRejected("Todavía no puedo escuchar notas de voz.")
+        evidence = _evidence(message, "voice")
         audio = await self._download(evidence)
         try:
             text = await self._transcriber.transcribe(audio, evidence.filename, evidence.mime_type)
@@ -185,20 +190,4 @@ class MediaIngestor:
             ) from exc
         if not text:
             raise MediaRejected("No escuché nada en la nota de voz.")
-        try:
-            parsed = parse_expense(text, today=today, default_currency=self._default_currency)
-        except ParseError as exc:
-            raise MediaRejected(
-                f"Escuché: «{text}», pero no pude entender el gasto ({exc}). "
-                "Prueba diciendo algo como «almuerzo 25 soles»."
-            ) from exc
-        return MediaProposal(
-            amount=parsed.amount,
-            currency=parsed.currency,
-            description=parsed.description,
-            date=parsed.date,
-            source="voice",
-            source_text=f"nota de voz: «{text}»",
-            evidence=evidence,
-            details=[f"Escuché: «{text}»"],
-        )
+        return Transcript(text=text, evidence=evidence)

@@ -8,6 +8,9 @@ from contextlib import asynccontextmanager
 import httpx
 from redis.asyncio import Redis
 
+from headless_et.agent import FinanceAgent, FireflyLedgerView
+from headless_et.agent.history import RedisHistoryStore
+from headless_et.agent.tracing import JsonlTracer
 from headless_et.config import Settings
 from headless_et.firefly import FireflyClient, Ledger
 from headless_et.media.wiring import media_ingestor
@@ -16,6 +19,27 @@ from headless_et.telegram.drafts import DraftStore
 from headless_et.telegram.ledger import FireflyLedgerWriter
 from headless_et.telegram.service import TelegramExpenseService
 from headless_et.telegram.settings import TelegramSettings
+
+
+def build_agent(settings: Settings, firefly: FireflyClient, redis: Redis) -> FinanceAgent:
+    import anthropic
+
+    return FinanceAgent(
+        client=anthropic.AsyncAnthropic(api_key=settings.anthropic_api_key, timeout=120),
+        view=FireflyLedgerView(firefly, default_currency=settings.default_currency),
+        history=RedisHistoryStore(
+            redis,
+            max_turns=settings.agent_history_turns,
+            ttl_seconds=settings.agent_history_ttl_seconds,
+        ),
+        tracer=JsonlTracer(settings.agent_trace_path or None),
+        model=settings.agent_model,
+        effort=settings.agent_effort,
+        max_iterations=settings.agent_max_iterations,
+        use_fallbacks=settings.agent_fallbacks,
+        timezone=settings.tz,
+        default_currency=settings.default_currency,
+    )
 
 
 @asynccontextmanager
@@ -37,6 +61,7 @@ async def telegram_service(settings: Settings) -> AsyncIterator[TelegramExpenseS
                     source_account_id=settings.firefly_source_account_id,
                     evidence=media.files if media else None,
                 ),
+                agent=build_agent(settings, firefly, redis) if settings.agent_enabled else None,
                 media=media,
             )
         finally:

@@ -30,8 +30,23 @@ class Settings(BaseSettings):
     telegram_allowed_chat_ids: str = ""
     telegram_draft_ttl_seconds: int = 86400
 
-    # Fotos de recibos: Claude (visión). Sin clave, las fotos no se leen.
+    # Agente conversacional (API de Claude). Sin clave, el bot solo usa el parser determinista.
     anthropic_api_key: str = ""
+    agent_model: str = "claude-opus-5-5"
+    agent_effort: str = "medium"
+    agent_max_iterations: int = 8
+    # Reintento automático en otro modelo si el principal declina por política.
+    agent_fallbacks: bool = True
+    agent_history_turns: int = 6
+    agent_history_ttl_seconds: int = 7200
+    # Archivo JSONL con las trazas de cada llamada al LLM. Vacío = solo logs.
+    agent_trace_path: str = ""
+
+    @property
+    def agent_enabled(self) -> bool:
+        return bool(self.anthropic_api_key)
+
+    # Fotos de recibos: Claude (visión), con la misma clave. Sin clave, las fotos no se leen.
     receipt_model: str = "claude-opus-5-5"
     receipt_effort: str = "medium"
 

@@ -79,6 +79,10 @@ services:
     environment:
       FIREFLY_URL: http://firefly:8080
       REDIS_URL: redis://redis:6379/0
+      AGENT_TRACE_PATH: /app/traces/llm.jsonl
+    volumes:
+      # Trazas de las llamadas al LLM (contienen datos de tus cuentas: no salen del servidor).
+      - agent_traces:/app/traces
     ports:
       - "127.0.0.1:${API_PORT:-8000}:8000"
     depends_on:
@@ -109,4 +113,5 @@ volumes:
   db_data:
   firefly_upload:
   redis_data:
+  agent_traces:
   whisper_models:

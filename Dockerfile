@@ -17,7 +17,8 @@ COPY README.md ./
 COPY src ./src
 RUN uv sync --frozen --no-dev
 
-RUN useradd --create-home --uid 1000 app
+RUN useradd --create-home --uid 1000 app \
+    && mkdir -p /app/traces && chown app /app/traces
 USER app
 
 EXPOSE 8000
