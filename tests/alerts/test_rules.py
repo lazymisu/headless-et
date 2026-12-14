@@ -11,9 +11,10 @@ from headless_et.alerts.rules import (
     card_dues,
     due_alerts,
     next_monthly,
+    recurring_dues,
 )
 from headless_et.budgets import BudgetPlan, compute_status
-from headless_et.firefly import Account, Bill
+from headless_et.firefly import Account, Bill, Recurrence
 
 TODAY = date(2026, 12, 13)
 PLAN = BudgetPlan("7", "Restaurantes", Decimal("800"), "PEN", date(2026, 12, 1), date(2026, 12, 31))
@@ -153,3 +154,49 @@ def test_due_alert_text():
         [Due("bill:3:2026-12-14", "Netflix", date(2026, 12, 14), "S/ 44.90")], TODAY
     )
     assert alert.text == "📅 Vence Netflix mañana: S/ 44.90."
+
+
+def recurrence(**kw):
+    base = {
+        "type": "withdrawal",
+        "title": "alquiler",
+        "first_date": "2026-01-05",
+        "repetitions": [
+            {"type": "monthly", "moment": 15, "occurrences": ["2026-12-15", "2027-01-15"]}
+        ],
+        "transactions": [
+            {
+                "id": 40,
+                "description": "alquiler",
+                "amount": "1500.00",
+                "source_name": "Interbank Casa",
+            }
+        ],
+    }
+    return Recurrence.from_api({"id": kw.pop("id", "12"), "attributes": {**base, **kw}})
+
+
+def test_recurring_dues_within_the_horizon():
+    [due] = recurring_dues([recurrence()], TODAY, 3)
+    assert (due.key, due.day, due.amount) == (
+        "recurring:12:2026-12-15",
+        date(2026, 12, 15),
+        "S/ 1,500.00",
+    )
+    assert due.name == "alquiler (de Interbank Casa)"
+    [alert] = due_alerts([due], TODAY)
+    assert alert.text.startswith("📅 Vence alquiler (de Interbank Casa)")
+    assert recurring_dues([recurrence()], TODAY, 1) == []
+
+
+def test_recurring_dues_skip_paused_income_and_ended():
+    paused = recurrence(active=False)
+    income = recurrence(id="13", type="deposit")
+    ended = recurrence(id="14", repeat_until="2026-12-01")
+    assert recurring_dues([paused, income, ended], TODAY, 3) == []
+
+
+def test_recurring_dues_without_occurrences_use_the_monthly_day():
+    rec = recurrence(repetitions=[{"type": "monthly", "moment": "14"}])
+    [due] = recurring_dues([rec], TODAY, 3)
+    assert due.day == date(2026, 12, 14)

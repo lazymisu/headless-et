@@ -316,20 +316,31 @@ class FireflyAccountBook(_DirectoryMixin):
         }
         return (await self._client.create_recurrence(payload)).id
 
+    async def _current_tx(self, recurring_id: str) -> dict[str, Any]:
+        """The recurrence's transaction, by id, to send along with any update."""
+        current = await self._client.get_recurrence(recurring_id)
+        if current.first is None or not current.first.id:
+            return {}
+        return {"id": current.first.id}
+
     async def change_recurring(self, spec: RecurringChange) -> str:
         match spec.action:
             case "delete":
                 await self._client.delete_recurrence(spec.recurring_id)
             case "pause" | "resume":
+                # Firefly 6.7 answers 422 («at least one transaction») to an update without
+                # transactions, so the current one goes along unchanged.
                 await self._client.update_recurrence(
-                    spec.recurring_id, {"active": spec.action == "resume"}
+                    spec.recurring_id,
+                    {
+                        "active": spec.action == "resume",
+                        "transactions": [await self._current_tx(spec.recurring_id)],
+                    },
                 )
             case "set_amount":
                 assert spec.amount is not None
-                current = await self._client.get_recurrence(spec.recurring_id)
-                tx: dict[str, Any] = {"amount": format(spec.amount, "f")}
-                if current.first is not None and current.first.id:
-                    tx["id"] = current.first.id
+                tx = await self._current_tx(spec.recurring_id)
+                tx["amount"] = format(spec.amount, "f")
                 await self._client.update_recurrence(spec.recurring_id, {"transactions": [tx]})
         return spec.recurring_id
 

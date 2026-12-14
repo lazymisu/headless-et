@@ -105,8 +105,9 @@ te escribe por Telegram cuando:
 - hay un cargo inusual: posible cobro duplicado, un monto muy por encima de lo habitual en ese
   comercio, un primer cargo alto en un comercio nuevo o un cargo en otra moneda de un comercio
   nuevo;
-- vence una factura de Firefly (*Facturas*/*Suscripciones*) o el pago de una tarjeta de crédito
-  (cuenta de activo con rol *Tarjeta de crédito* y día de pago) en los próximos días.
+- vence una factura de Firefly (*Facturas*/*Suscripciones*), el pago de una tarjeta de crédito
+  (cuenta de activo con rol *Tarjeta de crédito* y día de pago) o un gasto recurrente activo
+  (alquiler, colegio…) en los próximos días.
 
 Todas las cifras las calcula el código, no el LLM. Cada aviso se envía una sola vez, nunca en
 horario de silencio, como máximo `ALERTS_MAX_PER_DAY` mensajes al día, y ningún aviso cambia

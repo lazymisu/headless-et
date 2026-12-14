@@ -17,7 +17,13 @@ from enum import IntEnum
 from headless_et.agent.ledger_view import Movement
 from headless_et.agent.primitives import money, pct
 from headless_et.budgets.status import BudgetStatus
-from headless_et.firefly import Account, Bill, normalize_merchant
+from headless_et.firefly import (
+    Account,
+    Bill,
+    Recurrence,
+    TransactionType,
+    normalize_merchant,
+)
 
 _WEEKDAYS = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"]
 
@@ -285,6 +291,44 @@ def card_dues(accounts: Iterable[Account], today: date, days_ahead: int) -> list
             f"saldo usado {money(-acc.current_balance, cur)}" if acc.current_balance < 0 else None
         )
         out.append(Due(f"card:{acc.id}:{due.isoformat()}", f"el pago de {acc.name}", due, amount))
+    return out
+
+
+def recurring_dues(recurrences: Iterable[Recurrence], today: date, days_ahead: int) -> list[Due]:
+    """Active recurring expenses Firefly will record in ``[today, today + days_ahead]``.
+
+    Firefly creates the transaction by itself on that day; the alert is so the money is there.
+    """
+    out: list[Due] = []
+    horizon = today + timedelta(days=days_ahead)
+    for rec in recurrences:
+        tx = rec.first
+        if not rec.active or rec.type is not TransactionType.WITHDRAWAL or tx is None:
+            continue
+        days = {d for r in rec.repetitions for d in r.occurrences}
+        if not days:
+            days = {
+                next_monthly(int(r.moment), today)
+                for r in rec.repetitions
+                if r.type == "monthly" and r.moment.isdigit()
+            }
+        for day in sorted(days):
+            if not today <= day <= horizon:
+                continue
+            if rec.first_date and day < rec.first_date:
+                continue
+            if rec.repeat_until and day > rec.repeat_until:
+                continue
+            cur = tx.currency_code or "PEN"
+            account = f" (de {tx.source_name})" if tx.source_name else ""
+            out.append(
+                Due(
+                    f"recurring:{rec.id}:{day.isoformat()}",
+                    f"{rec.title}{account}",
+                    day,
+                    money(abs(tx.amount), cur),
+                )
+            )
     return out
 
 
