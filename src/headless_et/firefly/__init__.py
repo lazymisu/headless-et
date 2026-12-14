@@ -21,6 +21,9 @@ from .dedup import (
 from .models import (
     Account,
     AttachmentRef,
+    Bill,
+    Budget,
+    BudgetLimit,
     NewTransaction,
     Pagination,
     TransactionGroup,
@@ -32,6 +35,9 @@ from .models import (
 __all__ = [
     "Account",
     "AttachmentRef",
+    "Bill",
+    "Budget",
+    "BudgetLimit",
     "DedupConfig",
     "FireflyClient",
     "FireflyConnectionError",

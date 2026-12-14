@@ -24,8 +24,16 @@ from headless_et.agent.history import HistoryStore
 from headless_et.agent.ledger_view import LedgerView
 from headless_et.agent.numbers import number_values, ungrounded_numbers
 from headless_et.agent.prompt import SYSTEM_PROMPT
-from headless_et.agent.tools import TOOLS, Proposer, ToolError, TurnContext, run_tool
+from headless_et.agent.tools import (
+    TOOLS,
+    BudgetProposer,
+    Proposer,
+    ToolError,
+    TurnContext,
+    run_tool,
+)
 from headless_et.agent.tracing import Stopwatch, Tracer, preview, usage_dict
+from headless_et.budgets.plans import BudgetSource
 
 log = logging.getLogger(__name__)
 
@@ -77,8 +85,10 @@ class FinanceAgent:
         timezone: str = "America/Lima",
         default_currency: str = "PEN",
         today: Callable[[], date] | None = None,
+        budgets: BudgetSource | None = None,
     ) -> None:
         self._client = client
+        self._budgets = budgets
         self._view = view
         self._history = history
         self._tracer = tracer
@@ -157,7 +167,12 @@ class FinanceAgent:
     # ------------------------------------------------------------------ turn
 
     async def answer(
-        self, *, chat_id: int, text: str, propose: Proposer | None = None
+        self,
+        *,
+        chat_id: int,
+        text: str,
+        propose: Proposer | None = None,
+        propose_budget: BudgetProposer | None = None,
     ) -> AgentReply:
         today = self._today()
         stamped = (
@@ -176,7 +191,12 @@ class FinanceAgent:
                 allowed |= number_values(t["text"])
 
         ctx = TurnContext(
-            today=today, default_currency=self._currency, user_texts=user_texts, propose=propose
+            today=today,
+            default_currency=self._currency,
+            user_texts=user_texts,
+            propose=propose,
+            budgets=self._budgets,
+            propose_budget=propose_budget,
         )
         trace_id = self._tracer.new_trace_id()
         reply = AgentReply(text="", trace_id=trace_id)

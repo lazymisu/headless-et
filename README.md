@@ -12,8 +12,10 @@ tarjetas en Gmail, y responde preguntas en lenguaje natural con cifras reales.
 
 ```
 src/headless_et/      # paquete principal
-  main.py             # app FastAPI (GET /health)
+  main.py             # app FastAPI (GET /health) y planificador de avisos
   config.py           # configuración desde variables de entorno (pydantic-settings)
+  budgets/            # presupuestos mensuales, su estado y auto-categorización
+  alerts/             # reglas de avisos, envío con límites y planificador
 tests/                # pytest
 docker-compose.yml    # Firefly III + PostgreSQL + Redis + API
 Dockerfile            # imagen de la API
@@ -47,6 +49,39 @@ por la red privada (Tailscale).
 1. Abre http://localhost:8080 y crea la cuenta de usuario.
 2. Ve a *Opciones → Perfil → OAuth → Personal Access Tokens* y crea un token.
 3. Pégalo en `FIREFLY_TOKEN` dentro de `.env` y reinicia la API: `docker compose up -d api`.
+
+## Presupuestos, categorías y avisos
+
+**Categorías.** Cada gasto nuevo (texto, voz, foto o propuesto por el agente) llega al borrador
+con una categoría sugerida: primero la que tú usaste para ese comercio o descripción en los
+últimos 6 meses, y si no hay, unas reglas de palabras clave (`src/headless_et/budgets/categorize.py`,
+ampliables con `CATEGORY_RULES_FILE`). Solo se guarda al confirmar el borrador.
+
+**Presupuestos.** Son presupuestos mensuales de Firefly. Pídeselos al bot («ponme 800 al mes
+para restaurantes»): te muestra un borrador y, al tocar *Guardar*, crea o actualiza en Firefly
+un auto-presupuesto mensual (`reset`) y el límite del mes actual. Un gasto cuenta para un
+presupuesto si Firefly lo tiene asignado a él o, si no tiene ninguno, si su categoría se llama
+igual; por eso conviene nombrar el presupuesto como la categoría. El bot asigna el presupuesto
+automáticamente cuando la categoría sugerida coincide. Pregúntale «¿cómo voy con mis
+presupuestos?» y responde con gastado, restante y proyección a fin de mes.
+
+**Avisos.** Un planificador dentro de la API revisa el libro cada `ALERTS_INTERVAL_MINUTES` y
+te escribe por Telegram cuando:
+
+- un presupuesto llega al 80 % o al 100 %, o al ritmo actual se agotaría antes de fin de mes;
+- hay un cargo inusual: posible cobro duplicado, un monto muy por encima de lo habitual en ese
+  comercio, un primer cargo alto en un comercio nuevo o un cargo en otra moneda de un comercio
+  nuevo;
+- vence una factura de Firefly (*Facturas*/*Suscripciones*) o el pago de una tarjeta de crédito
+  (cuenta de activo con rol *Tarjeta de crédito* y día de pago) en los próximos días.
+
+Todas las cifras las calcula el código, no el LLM. Cada aviso se envía una sola vez, nunca en
+horario de silencio, como máximo `ALERTS_MAX_PER_DAY` mensajes al día, y ningún aviso cambia
+nada en el libro. Para ver qué avisaría ahora sin enviar nada:
+
+```bash
+docker compose exec api python -m headless_et.alerts --dry-run
+```
 
 ## Desarrollo
 

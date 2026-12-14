@@ -14,13 +14,14 @@ from zoneinfo import ZoneInfo
 from headless_et.telegram.bot_api import BotApi
 from headless_et.telegram.drafts import DraftStore
 from headless_et.telegram.ledger import LedgerWriter, WriteOutcome, WriteResult
-from headless_et.telegram.models import Evidence, ExpenseDraft
+from headless_et.telegram.models import BudgetDraft, Evidence, ExpenseDraft
 from headless_et.telegram.parser import ParseError, looks_like_question, parse_expense
 from headless_et.telegram.settings import TelegramSettings
 
 if TYPE_CHECKING:
     from headless_et.agent import AgentReply, ProposedExpense
-    from headless_et.agent.tools import Proposer
+    from headless_et.agent.tools import BudgetProposer, ProposedBudget, Proposer
+    from headless_et.budgets import BudgetStore, Categorizer
     from headless_et.media import MediaIngestor
 
 log = logging.getLogger(__name__)
@@ -29,6 +30,8 @@ CONFIRM = "ok"
 CANCEL = "no"
 AS_NEW = "new"
 IS_EXISTING = "is"
+BUDGET_OK = "bok"
+BUDGET_NO = "bno"
 
 _DONE_TEXT = {
     WriteOutcome.CREATED: "Registrado ✅ (#{id})",
@@ -55,13 +58,37 @@ class Answerer(Protocol):
     """What the service needs from :class:`headless_et.agent.FinanceAgent`."""
 
     async def answer(
-        self, *, chat_id: int, text: str, propose: Proposer | None = None
+        self,
+        *,
+        chat_id: int,
+        text: str,
+        propose: Proposer | None = None,
+        propose_budget: BudgetProposer | None = None,
     ) -> AgentReply: ...
 
 
-def _fmt_amount(draft: ExpenseDraft) -> str:
+def _fmt_amount(draft: ExpenseDraft | BudgetDraft) -> str:
     symbol = {"PEN": "S/", "USD": "US$", "EUR": "€"}.get(draft.currency, draft.currency)
     return f"{symbol} {draft.amount:,.2f}"
+
+
+def budget_summary(draft: BudgetDraft) -> str:
+    lines = [f"Presupuesto: {draft.name}", f"Monto mensual: {_fmt_amount(draft)}"]
+    if draft.previous:
+        lines.append(f"Antes: {draft.previous}")
+    lines.append("Aplica desde este mes y se renueva cada mes.")
+    return "\n".join(lines)
+
+
+def budget_keyboard(draft_id: str) -> dict:
+    return {
+        "inline_keyboard": [
+            [
+                {"text": "✅ Guardar", "callback_data": f"{BUDGET_OK}:{draft_id}"},
+                {"text": "✖️ Cancelar", "callback_data": f"{BUDGET_NO}:{draft_id}"},
+            ]
+        ]
+    }
 
 
 def draft_summary(draft: ExpenseDraft, *, with_details: bool = True) -> str:
@@ -69,6 +96,9 @@ def draft_summary(draft: ExpenseDraft, *, with_details: bool = True) -> str:
     if draft.merchant and draft.merchant != draft.description:
         lines.append(f"Comercio: {draft.merchant}")
     lines += [f"Monto: {_fmt_amount(draft)}", f"Fecha: {draft.date.strftime('%d/%m/%Y')}"]
+    if draft.category:
+        budget = f" (presupuesto {draft.budget})" if draft.budget else ""
+        lines.append(f"Categoría: {draft.category}{budget}")
     if with_details and draft.details:
         lines += ["", *draft.details]
     return "\n".join(lines)
@@ -136,7 +166,11 @@ class TelegramExpenseService:
         agent: Answerer | None = None,
         today: Callable[[], date] | None = None,
         media: MediaIngestor | None = None,
+        categorizer: Categorizer | None = None,
+        budgets: BudgetStore | None = None,
     ) -> None:
+        self._categorizer = categorizer
+        self._budgets = budgets
         self._settings = settings
         self._bot = bot
         self._drafts = drafts
@@ -155,6 +189,21 @@ class TelegramExpenseService:
     def _help(self) -> str:
         text = AGENT_HELP_TEXT if self._agent else HELP_TEXT
         return f"{text}\n\n{MEDIA_HELP}" if self._media else text
+
+    async def _save_draft(self, draft: ExpenseDraft) -> ExpenseDraft:
+        """Add the suggested category (if any) and store the draft until confirmed."""
+        if self._categorizer is not None and draft.category is None:
+            try:
+                found = await self._categorizer.suggest(draft.description, draft.merchant)
+            except Exception:
+                log.exception("categorizer failed for %r", draft.description)
+                found = None
+            if found is not None:
+                draft = draft.model_copy(
+                    update={"category": found.category, "budget": found.budget}
+                )
+        await self._drafts.save(draft)
+        return draft
 
     async def handle_update(self, update: dict[str, Any]) -> None:
         # Check the allowlist before touching Redis, so strangers can't fill it with update ids.
@@ -230,7 +279,7 @@ class TelegramExpenseService:
             evidence=origin.evidence,
             details=origin.details,
         )
-        await self._drafts.save(draft)
+        draft = await self._save_draft(draft)
         await self._bot.send_message(
             chat_id,
             f"¿Registro este gasto?\n\n{draft_summary(draft)}",
@@ -268,7 +317,7 @@ class TelegramExpenseService:
                 proposed_by_agent=True,
             )
             seq += 1
-            await self._drafts.save(draft)
+            draft = await self._save_draft(draft)
             await self._bot.send_message(
                 chat_id,
                 f"¿Registro este gasto?\n\n{draft_summary(draft)}",
@@ -277,16 +326,97 @@ class TelegramExpenseService:
             )
             return "borrador enviado: " + draft_summary(draft).replace("\n", "; ")
 
+        async def propose_budget(p: ProposedBudget) -> str:
+            return await self._propose_budget(chat_id, message_id, p)
+
+        kwargs: dict[str, Any] = {"propose": propose}
+        if self._budgets is not None:
+            kwargs["propose_budget"] = propose_budget
         try:
             # One agent turn per chat at a time, so the conversation history stays in order.
             async with self._chat_locks.setdefault(chat_id, asyncio.Lock()):
-                reply = await self._agent.answer(chat_id=chat_id, text=text, propose=propose)
+                reply = await self._agent.answer(chat_id=chat_id, text=text, **kwargs)
         except Exception:
             log.exception("agent failed for chat %s", chat_id)
             await self._bot.send_message(chat_id, AGENT_DOWN_TEXT, reply_to_message_id=message_id)
             return
         if reply.text:
             await self._bot.send_message(chat_id, reply.text, reply_to_message_id=message_id)
+
+    async def _propose_budget(self, chat_id: int, message_id: int, p: ProposedBudget) -> str:
+        from headless_et.agent.primitives import money
+        from headless_et.budgets import month_bounds
+        from headless_et.budgets.plans import same_name
+
+        assert self._budgets is not None
+        previous: str | None = None
+        try:
+            start, end = month_bounds(self._today())
+            for plan in await self._budgets.plans(start, end):
+                if same_name(plan.name, p.name):
+                    previous = money(plan.amount, plan.currency)
+                    break
+        except Exception:
+            log.warning("could not read the current budget %r", p.name, exc_info=True)
+        draft = BudgetDraft(
+            draft_id=secrets.token_urlsafe(9),
+            chat_id=chat_id,
+            name=p.name,
+            amount=p.amount,
+            currency=p.currency,
+            previous=previous,
+        )
+        await self._drafts.save_budget(draft)
+        await self._bot.send_message(
+            chat_id,
+            f"¿Guardo este presupuesto?\n\n{budget_summary(draft)}",
+            reply_markup=budget_keyboard(draft.draft_id),
+            reply_to_message_id=message_id,
+        )
+        return "borrador enviado: " + budget_summary(draft).replace("\n", "; ")
+
+    async def _handle_budget_callback(
+        self, cq_id: str, chat_id: int, bot_msg_id: int | None, action: str, draft_id: str
+    ) -> None:
+        if action == BUDGET_NO:
+            await self._drafts.delete_budget(draft_id)
+            await self._bot.answer_callback_query(cq_id, "Cancelado")
+            await self._bot.edit_message_text(
+                chat_id, bot_msg_id, "Presupuesto descartado. No cambié nada."
+            )
+            return
+        draft = await self._drafts.claim_budget(draft_id)
+        if draft is None or draft.chat_id != chat_id or self._budgets is None:
+            if draft is not None:
+                await self._drafts.save_budget(draft)
+            await self._bot.answer_callback_query(cq_id, "Este borrador ya no está disponible")
+            await self._bot.edit_message_text(
+                chat_id, bot_msg_id, "Este borrador expiró o ya fue procesado. Pídemelo de nuevo."
+            )
+            return
+        try:
+            result = await self._budgets.set_monthly(
+                draft.name, draft.amount, draft.currency, self._today()
+            )
+        except Exception:
+            log.exception("budget write failed for %r", draft.name)
+            await self._drafts.save_budget(draft)
+            await self._bot.answer_callback_query(cq_id, "No pude guardarlo, intenta de nuevo")
+            await self._bot.edit_message_text(
+                chat_id,
+                bot_msg_id,
+                "No pude guardar el presupuesto en Firefly. Puedes reintentar.\n\n"
+                + budget_summary(draft),
+                reply_markup=budget_keyboard(draft.draft_id),
+            )
+            return
+        verb = "Creé" if result.outcome == "created" else "Actualicé"
+        await self._bot.answer_callback_query(cq_id, "Listo")
+        await self._bot.edit_message_text(
+            chat_id,
+            bot_msg_id,
+            f"{verb} el presupuesto ✅ (#{result.budget_id})\n\n" + budget_summary(draft),
+        )
 
     async def _handle_media(self, chat_id: int, message: dict[str, Any]) -> bool:
         """Photo -> receipt draft; voice -> transcript -> same path as typed text.
@@ -346,7 +476,7 @@ class TelegramExpenseService:
             evidence=proposal.evidence,
             details=proposal.details,
         )
-        await self._drafts.save(draft)
+        draft = await self._save_draft(draft)
         await show(
             f"¿Registro este gasto?\n\n{draft_summary(draft)}",
             confirm_keyboard(draft.draft_id),
@@ -364,6 +494,9 @@ class TelegramExpenseService:
         draft_id, _, arg = rest.partition(":")
         bot_msg_id = msg.get("message_id")
 
+        if action in (BUDGET_OK, BUDGET_NO):
+            await self._handle_budget_callback(cq_id, chat_id, bot_msg_id, action, draft_id)
+            return
         if action == CANCEL:
             await self._drafts.delete(draft_id)
             await self._bot.answer_callback_query(cq_id, "Cancelado")

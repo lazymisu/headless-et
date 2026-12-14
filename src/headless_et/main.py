@@ -1,5 +1,7 @@
 """Punto de entrada de la API FastAPI."""
 
+import asyncio
+import contextlib
 from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager
 
@@ -17,7 +19,24 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     async with AsyncExitStack() as stack:
         if settings.telegram_enabled:
             app.state.telegram_service = await stack.enter_async_context(telegram_service(settings))
+            if settings.alerts_enabled:
+                from headless_et.alerts.scheduler import run_forever
+                from headless_et.alerts.wiring import alert_engine
+
+                engine, redis = await stack.enter_async_context(alert_engine(settings))
+                task = asyncio.create_task(
+                    run_forever(
+                        engine, redis, interval_seconds=settings.alerts_interval_minutes * 60
+                    )
+                )
+                stack.push_async_callback(_cancel, task)
         yield
+
+
+async def _cancel(task: asyncio.Task[None]) -> None:
+    task.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await task
 
 
 app = FastAPI(title="Headless Expense Tracker", version=__version__, lifespan=lifespan)

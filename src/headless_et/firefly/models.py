@@ -101,6 +101,7 @@ class NewTransaction(_FireflyModel):
     destination_name: str | None = None
     category_name: str | None = None
     budget_id: str | None = None
+    budget_name: str | None = None
     tags: list[str] = Field(default_factory=list)
     notes: str | None = None
     external_id: str | None = None
@@ -147,6 +148,7 @@ class NewTransaction(_FireflyModel):
             "destination_name": destination_name,
             "category_name": self.category_name,
             "budget_id": self.budget_id,
+            "budget_name": None if self.budget_id else self.budget_name,
             "tags": self.tags or None,
             "notes": self.notes,
             "external_id": self.external_id,
@@ -166,6 +168,11 @@ class Account(_FireflyModel):
     current_balance: Decimal = Decimal(0)
     active: bool = True
     include_net_worth: bool = True
+    account_role: str | None = None
+    """``ccAsset`` marks a credit card kept as an asset account."""
+    monthly_payment_date: datetime | None = None
+    """Credit cards: the day of the month the statement is due."""
+    credit_card_type: str | None = None
 
     @classmethod
     def from_api(cls, data: dict[str, Any]) -> Account:
@@ -184,3 +191,62 @@ class TransactionLinkRef(_FireflyModel):
     link_type_id: str
     inward_id: str
     outward_id: str
+
+
+class Budget(_FireflyModel):
+    """A Firefly budget (``/api/v1/budgets``)."""
+
+    id: str
+    name: str
+    active: bool = True
+    auto_budget_type: str | None = None
+    """``reset``, ``rollover``, ``adjusted`` or None (no automatic amount)."""
+    auto_budget_period: str | None = None
+    auto_budget_amount: Decimal | None = None
+    currency_code: str | None = None
+
+    @classmethod
+    def from_api(cls, data: dict[str, Any]) -> Budget:
+        return cls(id=str(data["id"]), **data.get("attributes", {}))
+
+
+class BudgetLimit(_FireflyModel):
+    """The amount of a budget for one period (``/api/v1/budgets/{id}/limits``)."""
+
+    id: str
+    budget_id: str
+    start: datetime
+    end: datetime
+    amount: Decimal
+    currency_code: str | None = None
+
+    @classmethod
+    def from_api(cls, data: dict[str, Any]) -> BudgetLimit:
+        return cls(id=str(data["id"]), **data.get("attributes", {}))
+
+
+class Bill(_FireflyModel):
+    """A Firefly bill / subscription (``/api/v1/bills``), with the dates Firefly computes.
+
+    ``pay_dates`` and ``paid_dates`` are only filled when the list is asked with start/end.
+    """
+
+    id: str
+    name: str
+    active: bool = True
+    amount_min: Decimal
+    amount_max: Decimal
+    currency_code: str | None = None
+    repeat_freq: str | None = None
+    pay_dates: list[datetime] = Field(default_factory=list)
+    paid_dates: list[datetime] = Field(default_factory=list)
+
+    @classmethod
+    def from_api(cls, data: dict[str, Any]) -> Bill:
+        attributes = dict(data.get("attributes", {}))
+        # paid_dates come as objects ({date, transaction_group_id, ...}).
+        attributes["paid_dates"] = [
+            p["date"] if isinstance(p, dict) else p for p in attributes.get("paid_dates") or []
+        ]
+        attributes["pay_dates"] = attributes.get("pay_dates") or []
+        return cls(id=str(data["id"]), **attributes)

@@ -58,6 +58,20 @@ class Settings(BaseSettings):
     transcription_model: str = ""
     transcription_language: str = "es"
 
+    # Auto-categorización: JSON opcional {"Categoría": ["palabra", ...]} que amplía las reglas.
+    category_rules_file: str = ""
+
+    # Avisos proactivos por Telegram (a los chats de TELEGRAM_ALLOWED_CHAT_IDS).
+    alerts_enabled: bool = True
+    alerts_interval_minutes: int = 60
+    # Horas sin avisos, "inicio-fin" en hora local (22-8 = de 22:00 a 07:59). Vacío = siempre.
+    alerts_quiet_hours: str = "22-8"
+    alerts_max_per_day: int = 4
+    alert_budget_thresholds: str = "80,100"
+    alert_due_days_ahead: int = 3
+    alert_large_amount: str = "500"
+    alert_merchant_factor: str = "2.5"
+
     @property
     def transcription_config(self) -> tuple[str, str] | None:
         """(base_url, model) for the selected provider, or None if voice notes are off."""

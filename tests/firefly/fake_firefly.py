@@ -18,6 +18,9 @@ class FakeFirefly:
         self.uploads: dict[str, bytes] = {}
         self.links: list[dict[str, Any]] = []
         self.accounts: dict[str, dict[str, Any]] = {}
+        self.budgets: dict[str, dict[str, Any]] = {}
+        self.limits: dict[str, dict[str, Any]] = {}
+        self.bills: dict[str, dict[str, Any]] = {}
         self.page_size = page_size
         # Queued faults: each request pops one and raises it (exception) or answers it (status).
         self.faults: list[Exception | int] = []
@@ -61,6 +64,61 @@ class FakeFirefly:
             **extra,
         }
         return account_id
+
+    def add_budget(self, name: str, **extra: Any) -> str:
+        budget_id = self._new_id()
+        self.budgets[budget_id] = {
+            "name": name,
+            "active": True,
+            "auto_budget_type": None,
+            "auto_budget_amount": None,
+            "auto_budget_period": None,
+            "currency_code": None,
+            **extra,
+        }
+        return budget_id
+
+    def add_limit(self, budget_id: str, start: str, end: str, amount: str, currency="PEN") -> str:
+        limit_id = self._new_id()
+        self.limits[limit_id] = {
+            "budget_id": budget_id,
+            "start": f"{start}T00:00:00-05:00",
+            "end": f"{end}T23:59:59-05:00",
+            "amount": amount,
+            "currency_code": currency,
+        }
+        return limit_id
+
+    def add_bill(self, name: str, **attrs: Any) -> str:
+        bill_id = self._new_id()
+        self.bills[bill_id] = {
+            "name": name,
+            "active": True,
+            "amount_min": "40.00",
+            "amount_max": "40.00",
+            "currency_code": "PEN",
+            "repeat_freq": "monthly",
+            "pay_dates": [],
+            "paid_dates": [],
+            **attrs,
+        }
+        return bill_id
+
+    def _list(self, kind: str, items: dict[str, dict[str, Any]], page: int) -> dict[str, Any]:
+        ids = list(items)
+        chunk = ids[(page - 1) * self.page_size : page * self.page_size]
+        return {
+            "data": [{"type": kind, "id": i, "attributes": items[i]} for i in chunk],
+            "meta": {
+                "pagination": {
+                    "total": len(ids),
+                    "count": len(chunk),
+                    "per_page": self.page_size,
+                    "current_page": page,
+                    "total_pages": max(1, -(-len(ids) // self.page_size)),
+                }
+            },
+        }
 
     def split(self, group_id: str) -> dict[str, Any]:
         return self.groups[group_id]["transactions"][0]
@@ -134,6 +192,82 @@ class FakeFirefly:
                     },
                 },
             )
+
+        page = int(params.get("page", 1))
+        if path == "/budgets" and method == "GET":
+            return httpx.Response(200, json=self._list("budgets", self.budgets, page))
+        if path == "/budgets" and method == "POST":
+            body = json.loads(request.content)
+            names = {b["name"].lower() for b in self.budgets.values()}
+            if body["name"].lower() in names:
+                return httpx.Response(422, json={"message": "invalid", "errors": {"name": ["x"]}})
+            budget_id = self.add_budget(
+                body["name"],
+                **{k: v for k, v in body.items() if k.startswith("auto_budget_")},
+            )
+            return httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "type": "budgets",
+                        "id": budget_id,
+                        "attributes": self.budgets[budget_id],
+                    }
+                },
+            )
+        if (m := re.fullmatch(r"/budgets/(\d+)", path)) and method == "PUT":
+            self.budgets[m.group(1)].update(json.loads(request.content))
+            return httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "type": "budgets",
+                        "id": m.group(1),
+                        "attributes": self.budgets[m.group(1)],
+                    }
+                },
+            )
+        if m := re.fullmatch(r"/budgets/(\d+)/limits", path):
+            budget_id = m.group(1)
+            if method == "GET":
+                start, end = params["start"], params["end"]
+                mine = {
+                    i: lim
+                    for i, lim in self.limits.items()
+                    if lim["budget_id"] == budget_id
+                    and lim["start"][:10] <= end
+                    and lim["end"][:10] >= start
+                }
+                return httpx.Response(200, json=self._list("budget_limits", mine, page))
+            body = json.loads(request.content)
+            limit_id = self.add_limit(
+                budget_id, body["start"], body["end"], body["amount"], body["currency_code"]
+            )
+            return httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "type": "budget_limits",
+                        "id": limit_id,
+                        "attributes": self.limits[limit_id],
+                    }
+                },
+            )
+        if (m := re.fullmatch(r"/budgets/(\d+)/limits/(\d+)", path)) and method == "PUT":
+            self.limits[m.group(2)].update(json.loads(request.content))
+            return httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "type": "budget_limits",
+                        "id": m.group(2),
+                        "attributes": self.limits[m.group(2)],
+                    }
+                },
+            )
+        if path == "/bills" and method == "GET":
+            assert "start" in params and "end" in params
+            return httpx.Response(200, json=self._list("bills", self.bills, page))
 
         if method == "GET" and path == "/search/transactions":
             match = re.fullmatch(
