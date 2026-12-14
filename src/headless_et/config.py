@@ -30,6 +30,22 @@ class Settings(BaseSettings):
     telegram_allowed_chat_ids: str = ""
     telegram_draft_ttl_seconds: int = 86400
 
+    # Agente conversacional (API de Claude). Sin clave, el bot solo usa el parser determinista.
+    anthropic_api_key: str = ""
+    agent_model: str = "claude-opus-5-5"
+    agent_effort: str = "medium"
+    agent_max_iterations: int = 8
+    # Reintento automático en otro modelo si el principal declina por política.
+    agent_fallbacks: bool = True
+    agent_history_turns: int = 6
+    agent_history_ttl_seconds: int = 7200
+    # Archivo JSONL con las trazas de cada llamada al LLM. Vacío = solo logs.
+    agent_trace_path: str = ""
+
+    @property
+    def agent_enabled(self) -> bool:
+        return bool(self.anthropic_api_key)
+
     @property
     def telegram_enabled(self) -> bool:
         return bool(self.telegram_bot_token and self.telegram_webhook_secret)

@@ -19,6 +19,7 @@ from .dedup import (
     normalize_merchant,
 )
 from .models import (
+    Account,
     AttachmentRef,
     NewTransaction,
     Pagination,
@@ -29,6 +30,7 @@ from .models import (
 )
 
 __all__ = [
+    "Account",
     "AttachmentRef",
     "DedupConfig",
     "FireflyClient",

@@ -6,7 +6,7 @@ import hmac
 import logging
 from typing import Any
 
-from fastapi import APIRouter, Header, HTTPException, Request
+from fastapi import APIRouter, BackgroundTasks, Header, HTTPException, Request
 
 from headless_et.telegram.service import TelegramExpenseService
 
@@ -27,9 +27,16 @@ def build_telegram_router(
         raise ValueError("webhook_secret is required")
     router = APIRouter(prefix="/telegram", tags=["telegram"])
 
+    async def _handle(svc: TelegramExpenseService, update: dict[str, Any]) -> None:
+        try:
+            await svc.handle_update(update)
+        except Exception:
+            log.exception("failed to handle telegram update %s", update.get("update_id"))
+
     @router.post("/webhook")
     async def telegram_webhook(
         request: Request,
+        background: BackgroundTasks,
         x_telegram_bot_api_secret_token: str | None = Header(default=None),
     ) -> dict[str, Any]:
         if not x_telegram_bot_api_secret_token or not hmac.compare_digest(
@@ -38,11 +45,9 @@ def build_telegram_router(
             raise HTTPException(status_code=401)
         update = await request.json()
         svc = service or request.app.state.telegram_service
-        try:
-            await svc.handle_update(update)
-        except Exception:
-            # Answer 200 anyway: a 5xx makes Telegram retry the same update forever.
-            log.exception("failed to handle telegram update %s", update.get("update_id"))
+        # Answer Telegram right away: an agent turn can take several seconds, and a slow or
+        # failed webhook makes Telegram resend the update. Errors are logged, never a 5xx.
+        background.add_task(_handle, svc, update)
         return {"ok": True}
 
     return router

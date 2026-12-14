@@ -30,3 +30,18 @@ def test_webhook_mounted_and_protected(monkeypatch):
         assert client.post("/telegram/webhook", json={}).status_code == 401
     config.get_settings.cache_clear()
     importlib.reload(main)
+
+
+def test_agent_built_only_with_api_key():
+    import fakeredis
+
+    from headless_et.agent import FinanceAgent
+    from headless_et.config import Settings
+    from headless_et.firefly import FireflyClient
+    from headless_et.telegram.wiring import build_agent
+
+    assert not Settings(anthropic_api_key="").agent_enabled
+    settings = Settings(anthropic_api_key="sk-test", agent_effort="low")
+    assert settings.agent_enabled
+    agent = build_agent(settings, FireflyClient("http://f", "t"), fakeredis.FakeAsyncRedis())
+    assert isinstance(agent, FinanceAgent)

@@ -16,6 +16,7 @@ from typing import Any, Self
 import httpx
 
 from .models import (
+    Account,
     AttachmentRef,
     NewTransaction,
     Pagination,
@@ -319,6 +320,22 @@ class FireflyClient:
         groups = [TransactionGroup.from_api(item) for item in body.get("data", [])]
         raw = body.get("meta", {}).get("pagination", {})
         return groups, Pagination(**raw)
+
+    # ------------------------------------------------------------------ accounts
+
+    async def list_accounts(self, type: str = "asset") -> list[Account]:
+        """All accounts of ``type`` (``asset``, ``expense``, ``revenue``...), across pages."""
+        accounts: list[Account] = []
+        page = 1
+        while True:
+            body = await self._request(
+                "GET", "/accounts", params={"type": type, "page": page, "limit": 100}
+            )
+            accounts += [Account.from_api(item) for item in body.get("data", [])]
+            pagination = Pagination(**body.get("meta", {}).get("pagination", {}))
+            if page >= pagination.total_pages or not body.get("data"):
+                return accounts
+            page += 1
 
     # ------------------------------------------------------------------ evidence
 
