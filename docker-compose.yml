@@ -87,7 +87,26 @@ services:
       firefly:
         condition: service_started
 
+  # Transcripción local de notas de voz (opcional). Con TRANSCRIPTION_PROVIDER=local en .env:
+  #   docker compose --profile whisper up -d
+  #   docker compose exec whisper curl -X POST http://localhost:8000/v1/models/Systran/faster-whisper-small
+  # (la descarga del modelo se hace una vez y queda en el volumen). Sirve la API de OpenAI
+  # /v1/audio/transcriptions solo dentro de la red de compose, sin puertos publicados.
+  whisper:
+    image: ghcr.io/speaches-ai/speaches:${WHISPER_IMAGE_TAG:-0.8.3-cpu}
+    profiles: ["whisper"]
+    restart: unless-stopped
+    environment:
+      WHISPER__INFERENCE_DEVICE: cpu
+      WHISPER__COMPUTE_TYPE: int8
+      WHISPER__TTL: "-1"
+      ENABLE_UI: "false"
+      LOG_LEVEL: info
+    volumes:
+      - whisper_models:/home/ubuntu/.cache/huggingface/hub
+
 volumes:
   db_data:
   firefly_upload:
   redis_data:
+  whisper_models:

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import date
 from decimal import Decimal
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -12,6 +13,14 @@ class Candidate(BaseModel):
     group_id: str
     journal_id: str
     label: str
+
+
+class Evidence(BaseModel):
+    """A file the user sent (receipt photo, voice note), attached to the movement on write."""
+
+    file_id: str
+    filename: str
+    mime_type: str
 
 
 class ExpenseDraft(BaseModel):
@@ -25,6 +34,11 @@ class ExpenseDraft(BaseModel):
     description: str
     date: date
     source_text: str
+    source: Literal["text", "photo", "voice"] = "text"
+    merchant: str | None = None
+    evidence: Evidence | None = None
+    details: list[str] = Field(default_factory=list)
+    """Extra lines shown with the draft (receipt items, transcript, validation warnings)."""
     candidates: list[Candidate] = Field(default_factory=list)
 
     @property
@@ -34,4 +48,5 @@ class ExpenseDraft(BaseModel):
 
     @property
     def tags(self) -> list[str]:
-        return ["telegram"]
+        extra = {"photo": ["recibo"], "voice": ["nota-de-voz"]}.get(self.source, [])
+        return ["telegram", *extra]

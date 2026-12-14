@@ -30,6 +30,34 @@ class Settings(BaseSettings):
     telegram_allowed_chat_ids: str = ""
     telegram_draft_ttl_seconds: int = 86400
 
+    # Fotos de recibos: Claude (visión). Sin clave, las fotos no se leen.
+    anthropic_api_key: str = ""
+    receipt_model: str = "claude-opus-5-5"
+    receipt_effort: str = "medium"
+
+    # Notas de voz: "off", "openai" (Whisper en la API de OpenAI) o "local" (contenedor
+    # whisper de docker-compose). Ambos hablan la misma API /audio/transcriptions.
+    transcription_provider: str = "off"
+    transcription_base_url: str = ""
+    transcription_api_key: str = ""
+    transcription_model: str = ""
+    transcription_language: str = "es"
+
+    @property
+    def transcription_config(self) -> tuple[str, str] | None:
+        """(base_url, model) for the selected provider, or None if voice notes are off."""
+        defaults = {
+            "openai": ("https://api.openai.com/v1", "whisper-1"),
+            "local": ("http://whisper:8000/v1", "Systran/faster-whisper-small"),
+        }
+        provider = self.transcription_provider.strip().lower()
+        if provider not in defaults:
+            return None
+        if provider == "openai" and not self.transcription_api_key:
+            return None
+        base_url, model = defaults[provider]
+        return (self.transcription_base_url or base_url, self.transcription_model or model)
+
     @property
     def telegram_enabled(self) -> bool:
         return bool(self.telegram_bot_token and self.telegram_webhook_secret)

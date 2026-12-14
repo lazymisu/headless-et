@@ -6,15 +6,18 @@ import logging
 import secrets
 from collections.abc import Callable
 from datetime import date, datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo
 
 from headless_et.telegram.bot_api import BotApi
 from headless_et.telegram.drafts import DraftStore
-from headless_et.telegram.ledger import LedgerWriter, WriteOutcome
+from headless_et.telegram.ledger import LedgerWriter, WriteOutcome, WriteResult
 from headless_et.telegram.models import ExpenseDraft
 from headless_et.telegram.parser import ParseError, parse_expense
 from headless_et.telegram.settings import TelegramSettings
+
+if TYPE_CHECKING:
+    from headless_et.media import MediaIngestor
 
 log = logging.getLogger(__name__)
 
@@ -36,6 +39,7 @@ HELP_TEXT = (
     "Escríbeme un gasto así: «almuerzo 25.50», «taxi S/ 18 ayer» o «uber $12 03/12». "
     "Te mostraré un borrador y solo lo registro cuando lo confirmes."
 )
+MEDIA_HELP = "También puedes enviarme la foto de un recibo o una nota de voz."
 
 
 def _fmt_amount(draft: ExpenseDraft) -> str:
@@ -43,12 +47,23 @@ def _fmt_amount(draft: ExpenseDraft) -> str:
     return f"{symbol} {draft.amount:,.2f}"
 
 
-def draft_summary(draft: ExpenseDraft) -> str:
-    return (
-        f"Gasto: {draft.description}\n"
-        f"Monto: {_fmt_amount(draft)}\n"
-        f"Fecha: {draft.date.strftime('%d/%m/%Y')}"
-    )
+def draft_summary(draft: ExpenseDraft, *, with_details: bool = True) -> str:
+    lines = [f"Gasto: {draft.description}"]
+    if draft.merchant and draft.merchant != draft.description:
+        lines.append(f"Comercio: {draft.merchant}")
+    lines += [f"Monto: {_fmt_amount(draft)}", f"Fecha: {draft.date.strftime('%d/%m/%Y')}"]
+    if with_details and draft.details:
+        lines += ["", *draft.details]
+    return "\n".join(lines)
+
+
+def _done_text(result: WriteResult) -> str:
+    text = _DONE_TEXT[result.outcome].format(id=result.tx_id)
+    if result.evidence_attached is True:
+        text += "\n📎 Adjunté el archivo como evidencia."
+    elif result.evidence_attached is False:
+        text += "\n⚠️ No pude adjuntar el archivo; el gasto sí quedó registrado."
+    return text
 
 
 def confirm_keyboard(draft_id: str) -> dict:
@@ -87,11 +102,13 @@ class TelegramExpenseService:
         drafts: DraftStore,
         ledger: LedgerWriter,
         today: Callable[[], date] | None = None,
+        media: MediaIngestor | None = None,
     ) -> None:
         self._settings = settings
         self._bot = bot
         self._drafts = drafts
         self._ledger = ledger
+        self._media = media
         tz = ZoneInfo(settings.timezone)
         self._today = today or (lambda: datetime.now(tz).date())
 
@@ -113,6 +130,8 @@ class TelegramExpenseService:
         if not self._allowed(chat_id):
             log.warning("telegram message from non-allowed chat %s ignored", chat_id)
             return
+        if self._media is not None and await self._handle_media(chat_id, message):
+            return
         text = (message.get("text") or "").strip()
         if not text:
             await self._bot.send_message(
@@ -120,7 +139,9 @@ class TelegramExpenseService:
             )
             return
         if text.startswith("/"):
-            await self._bot.send_message(chat_id, HELP_TEXT)
+            await self._bot.send_message(
+                chat_id, HELP_TEXT + (f" {MEDIA_HELP}" if self._media else "")
+            )
             return
         try:
             parsed = parse_expense(
@@ -153,6 +174,58 @@ class TelegramExpenseService:
             reply_markup=confirm_keyboard(draft.draft_id),
             reply_to_message_id=draft.message_id,
         )
+
+    async def _handle_media(self, chat_id: int, message: dict[str, Any]) -> bool:
+        """Photo or voice note -> draft. Returns False if the message has no readable media."""
+        from headless_et.media import MediaRejected, media_kind
+
+        assert self._media is not None
+        kind = media_kind(message)
+        if kind is None or not self._media.can_read(kind):
+            return False
+        reply_to = message.get("message_id")
+        working = "📷 Leyendo el recibo…" if kind == "photo" else "🎙️ Escuchando la nota de voz…"
+        sent = await self._bot.send_message(chat_id, working, reply_to_message_id=reply_to)
+        status_id = sent.get("message_id")
+
+        async def show(text: str, markup: dict | None = None) -> None:
+            if status_id is not None:
+                await self._bot.edit_message_text(chat_id, status_id, text, reply_markup=markup)
+            else:
+                await self._bot.send_message(
+                    chat_id, text, reply_markup=markup, reply_to_message_id=reply_to
+                )
+
+        try:
+            proposal = await self._media.read(message, today=self._today())
+        except MediaRejected as exc:
+            await show(str(exc))
+            return True
+        except Exception:
+            log.exception("media ingestion failed for message %s", reply_to)
+            await show("Algo falló al leer el archivo. Inténtalo de nuevo o escríbeme el gasto.")
+            return True
+
+        draft = ExpenseDraft(
+            draft_id=secrets.token_urlsafe(9),
+            chat_id=chat_id,
+            message_id=message["message_id"],
+            amount=proposal.amount,
+            currency=proposal.currency,
+            description=proposal.description,
+            date=proposal.date,
+            source_text=proposal.source_text,
+            source=proposal.source,
+            merchant=proposal.merchant,
+            evidence=proposal.evidence,
+            details=proposal.details,
+        )
+        await self._drafts.save(draft)
+        await show(
+            f"¿Registro este gasto?\n\n{draft_summary(draft)}",
+            confirm_keyboard(draft.draft_id),
+        )
+        return True
 
     async def _handle_callback(self, cq: dict[str, Any]) -> None:
         cq_id = cq["id"]
@@ -226,5 +299,5 @@ class TelegramExpenseService:
         await self._bot.edit_message_text(
             chat_id,
             bot_msg_id,
-            f"{_DONE_TEXT[result.outcome].format(id=result.tx_id)}\n\n" + draft_summary(draft),
+            f"{_done_text(result)}\n\n" + draft_summary(draft, with_details=False),
         )

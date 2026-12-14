@@ -1,4 +1,4 @@
-# Telegram: registrar gastos por texto
+# Telegram: registrar gastos por texto, foto o voz
 
 Flujo: mensaje de texto → parser determinista → borrador en Redis → botones
 «Registrar / Cancelar» → escritura en el ledger (Firefly) solo tras confirmar.
@@ -11,6 +11,10 @@ Flujo: mensaje de texto → parser determinista → borrador en Redis → botone
 - Telegram reintenta webhooks: cada `update_id` se procesa una vez.
 - Webhook protegido con `X-Telegram-Bot-Api-Secret-Token` y lista de chats
   permitidos (vacía = nadie puede escribir).
+
+Las fotos de recibos y las notas de voz siguen el mismo flujo de borrador y confirmación;
+se leen en `headless_et.media` (ver `src/headless_et/media/README.md`) y el archivo se adjunta
+al movimiento en Firefly al confirmar.
 
 ## Montaje
 

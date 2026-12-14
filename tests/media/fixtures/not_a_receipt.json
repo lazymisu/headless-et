@@ -1,0 +1,13 @@
+{
+  "is_receipt": false,
+  "merchant": null,
+  "date": null,
+  "currency": null,
+  "total": null,
+  "subtotal": null,
+  "tax": null,
+  "tip": null,
+  "discount": null,
+  "items": [],
+  "unreadable": []
+}
