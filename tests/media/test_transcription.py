@@ -56,18 +56,29 @@ async def test_local_server_needs_no_key_and_errors_are_wrapped():
             await stt.transcribe(b"x", "a.ogg", "audio/ogg")
 
 
+def _settings(**overrides) -> Settings:
+    """Settings isolated from the developer's .env and environment variables."""
+    base = {
+        "transcription_provider": "off",
+        "transcription_base_url": "",
+        "transcription_api_key": "",
+        "transcription_model": "",
+    }
+    return Settings(_env_file=None, **{**base, **overrides})
+
+
 def test_provider_selection_from_env():
-    assert Settings(transcription_provider="off").transcription_config is None
+    assert _settings(transcription_provider="off").transcription_config is None
     # OpenAI without a key stays off rather than failing at the first voice note.
-    assert Settings(transcription_provider="openai").transcription_config is None
-    assert Settings(
+    assert _settings(transcription_provider="openai").transcription_config is None
+    assert _settings(
         transcription_provider="openai", transcription_api_key="k"
     ).transcription_config == ("https://api.openai.com/v1", "gpt-transcribe")
-    assert Settings(transcription_provider="local").transcription_config == (
+    assert _settings(transcription_provider="local").transcription_config == (
         "http://whisper:8000/v1",
         "Systran/faster-whisper-small",
     )
-    assert Settings(
+    assert _settings(
         transcription_provider="LOCAL",
         transcription_base_url="http://pc:9000/v1",
         transcription_model="Systran/faster-whisper-medium",
