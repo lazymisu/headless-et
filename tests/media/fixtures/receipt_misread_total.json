@@ -1,0 +1,16 @@
+{
+  "is_receipt": true,
+  "merchant": "Restaurante El Chalan",
+  "date": "2026-12-10",
+  "currency": "PEN",
+  "total": "86.00",
+  "subtotal": "50.00",
+  "tax": "9.00",
+  "tip": "9.00",
+  "discount": null,
+  "items": [
+    {"description": "Lomo saltado", "amount": "38.00"},
+    {"description": "Chicha morada", "amount": "12.00"}
+  ],
+  "unreadable": ["total"]
+}

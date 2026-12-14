@@ -1,0 +1,17 @@
+{
+  "is_receipt": true,
+  "merchant": "Tambo+ Miraflores",
+  "date": "2026-12-12",
+  "currency": "PEN",
+  "total": "23.60",
+  "subtotal": "20.00",
+  "tax": "3.60",
+  "tip": null,
+  "discount": null,
+  "items": [
+    {"description": "Agua San Luis 625ml", "amount": "2.50"},
+    {"description": "Sandwich triple", "amount": "12.90"},
+    {"description": "Galletas Oreo", "amount": "8.20"}
+  ],
+  "unreadable": []
+}
