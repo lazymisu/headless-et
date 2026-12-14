@@ -110,3 +110,15 @@ async def test_record_as_new_skips_matching(writer, fake):
     result = await writer.record_as_new(make_draft())
     assert result.outcome is WriteOutcome.CREATED
     assert len(fake.groups) == 2
+
+
+async def test_two_telegram_messages_same_amount_are_two_expenses(writer, fake):
+    first = await writer.record(make_draft(description="uber"))
+    other = make_draft(description="uber")
+    other = other.model_copy(update={"message_id": other.message_id + 1})
+    second = await writer.record(other)
+    assert first.outcome is WriteOutcome.CREATED
+    # Not merged into the first message: the writer tries to create it. (The fake's duplicate
+    # hash ignores external_id, so it may refuse; the point is that nothing was enriched.)
+    assert second.outcome in {WriteOutcome.CREATED, WriteOutcome.DUPLICATE}
+    assert not [r for r in fake.writes() if r.method == "PUT"]

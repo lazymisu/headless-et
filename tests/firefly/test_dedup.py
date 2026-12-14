@@ -298,3 +298,78 @@ async def test_search_window_and_type_sent_to_firefly(ledger: Ledger, fake: Fake
     assert listing.url.params["type"] == "deposit"
     created = json.loads(fake.writes()[0].content)["transactions"][0]
     assert created["source_name"] == "Tanta"
+
+
+# ------------------------------------------------------------------ ids across sources
+
+
+async def test_other_source_id_does_not_block_merge(ledger: Ledger, fake: FakeFirefly) -> None:
+    """A chat entry (telegram id) and the card email (gmail id) for one charge become one."""
+    gid = fake.add(
+        date=date(2026, 12, 10),
+        amount="45.90",
+        description="Almuerzo",
+        destination_name="Tanta",
+        external_id="telegram:1:7",
+        notes="Telegram: almuerzo tanta 45.90",
+    )
+
+    result = await ledger.create_or_enrich(tx(external_id="gmail:msg-1", notes="Correo BCP"))
+
+    assert result.outcome is Outcome.ENRICHED
+    split = fake.split(gid)
+    assert split["external_id"] == "telegram:1:7"  # the first id stays
+    assert split["notes"] == "Telegram: almuerzo tanta 45.90\n\nCorreo BCP\n\nRef: gmail:msg-1"
+    assert len(fake.groups) == 1
+
+
+async def test_same_source_other_id_is_another_charge(ledger: Ledger, fake: FakeFirefly) -> None:
+    """Two Telegram messages for two identical coffees are two expenses."""
+    fake.add(
+        date=date(2026, 12, 10),
+        amount="45.90",
+        description="x",
+        destination_name="Tanta",
+        external_id="telegram:1:7",
+    )
+
+    result = await ledger.create_or_enrich(tx(external_id="telegram:1:8"))
+
+    assert result.outcome is Outcome.CREATED
+    assert len(fake.groups) == 2
+
+
+async def test_ref_in_notes_blocks_same_source(ledger: Ledger, fake: FakeFirefly) -> None:
+    """Chat entry already merged with card email 1; card email 2 (same price) is a new charge."""
+    fake.add(
+        date=date(2026, 12, 10),
+        amount="45.90",
+        description="x",
+        destination_name="Tanta",
+        external_id="telegram:1:7",
+        notes="Ref: gmail:msg-1",
+    )
+
+    result = await ledger.create_or_enrich(tx(external_id="gmail:msg-2"))
+
+    assert result.outcome is Outcome.CREATED
+    assert len(fake.groups) == 2
+
+
+async def test_ref_in_notes_is_an_exact_match(ledger: Ledger, fake: FakeFirefly) -> None:
+    """Re-processing card email 1 finds the transaction it was merged into, even renamed."""
+    gid = fake.add(
+        date=date(2026, 12, 10),
+        amount="45.90",
+        description="x",
+        destination_name="Renombrado por el usuario",
+        external_id="telegram:1:7",
+        notes="Correo BCP\n\nRef: gmail:msg-1",
+    )
+
+    result = await ledger.create_or_enrich(tx(external_id="gmail:msg-1", notes="Correo BCP"))
+
+    assert result.outcome is Outcome.UNCHANGED
+    assert result.match is not None and result.match.reason is MatchReason.EXTERNAL_ID
+    assert result.group is not None and result.group.id == gid
+    assert fake.writes() == []

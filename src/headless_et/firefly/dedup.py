@@ -7,6 +7,17 @@ writing, :class:`Ledger` looks for an existing transaction that is the same move
 2. **heuristic**: same type, same amount (or same foreign amount), a date within a window and a
    similar merchant name.
 
+Each source names its ids ``<source>:<id>`` (``telegram:1:7``, ``gmail:18c2…``). Firefly keeps one
+``external_id`` per transaction, so when a movement is enriched from a second source, that
+source's id is recorded in the notes as a ``Ref: <source>:<id>`` line. A transaction's *evidence
+ids* are its ``external_id`` plus those refs. The rule between ids is:
+
+- the incoming id is among the evidence ids: it is that movement (exact match);
+- the transaction already has evidence from the *same source* with another id: two separate
+  movements (two identical coffees, two card emails), never merged;
+- evidence only from *other* sources: the heuristic decides, so a chat entry and the card email
+  for the same charge become one transaction.
+
 If one transaction matches, it is *enriched*: empty fields are filled, tags are merged and notes
 are appended. Amount, date, accounts and description are never overwritten. If no transaction
 matches, a new one is created. If the evidence is not enough to choose, nothing is written and the
@@ -124,6 +135,30 @@ class Result:
     candidates: list[Match] = field(default_factory=list)
 
 
+REF_PREFIX = "Ref: "
+"""Notes line that records the id of a source other than the one in ``external_id``."""
+
+_REF_LINE = re.compile(rf"^{re.escape(REF_PREFIX)}(\S+)\s*$", re.MULTILINE)
+
+
+def id_source(external_id: str) -> str:
+    """Source part of a ``<source>:<id>`` external id (``"gmail:abc"`` -> ``"gmail"``)."""
+    return external_id.split(":", 1)[0].strip().lower()
+
+
+def evidence_ids(split: TransactionSplit) -> set[str]:
+    """``external_id`` plus every ``Ref:`` id recorded in the notes."""
+    ids = set(_REF_LINE.findall(split.notes or ""))
+    if split.external_id:
+        ids.add(split.external_id)
+    return ids
+
+
+def _same_source_conflict(known: set[str], incoming: str) -> bool:
+    source = id_source(incoming)
+    return any(id_source(known_id) == source and known_id != incoming for known_id in known)
+
+
 def _amount_matches(split: TransactionSplit, tx: NewTransaction, tolerance: Decimal) -> bool:
     if (
         split.currency_code is None
@@ -149,8 +184,8 @@ def score_candidate(
     """
     if split.type != tx.type:
         return None
-    if split.external_id and tx.external_id and split.external_id != tx.external_id:
-        # Both came from sources with stable ids and the ids differ: two separate charges.
+    if tx.external_id and _same_source_conflict(evidence_ids(split), tx.external_id):
+        # The same source already reported a different movement here: two separate charges.
         return None
     if not _amount_matches(split, tx, config.amount_tolerance):
         return None
@@ -177,6 +212,12 @@ def compute_enrichment(split: TransactionSplit, tx: NewTransaction) -> dict[str,
     Only fills gaps: never touches amount, date, description or existing accounts.
     """
     changes: dict[str, Any] = {}
+    notes_to_add: list[str] = []
+    if tx.notes and tx.notes.strip() not in (split.notes or ""):
+        notes_to_add.append(tx.notes)
+    if tx.external_id and split.external_id and tx.external_id not in evidence_ids(split):
+        # Firefly holds one external_id: keep the first and record this one as a ref.
+        notes_to_add.append(f"{REF_PREFIX}{tx.external_id}")
     for name in ("external_id", "external_url", "category_name", "budget_id"):
         incoming = getattr(tx, name)
         if incoming and not getattr(split, name):
@@ -189,10 +230,9 @@ def compute_enrichment(split: TransactionSplit, tx: NewTransaction) -> dict[str,
     if merged_tags != list(split.tags):
         changes["tags"] = merged_tags
 
-    if tx.notes:
-        existing = split.notes or ""
-        if tx.notes.strip() not in existing:
-            changes["notes"] = f"{existing}\n\n{tx.notes}".strip() if existing else tx.notes
+    if notes_to_add:
+        existing = (split.notes or "").strip()
+        changes["notes"] = "\n\n".join([existing, *notes_to_add] if existing else notes_to_add)
 
     if tx.counterparty and _is_empty_counterparty(split.counterparty):
         key = "source_name" if split.type is TransactionType.DEPOSIT else "destination_name"
@@ -220,6 +260,9 @@ class Ledger:
         matches: list[Match] = []
         async for group in self.client.iter_transactions(start, end, type=tx.type):
             for split in group.transactions:
+                if tx.external_id and tx.external_id in evidence_ids(split):
+                    # Recorded earlier as a ref: same movement, whatever the heuristic says.
+                    return [Match(group, split, MatchReason.EXTERNAL_ID, score=2.0)]
                 scored = score_candidate(split, tx, self.config)
                 if scored is None:
                     continue

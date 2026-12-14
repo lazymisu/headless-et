@@ -79,6 +79,9 @@ services:
     environment:
       FIREFLY_URL: http://firefly:8080
       REDIS_URL: redis://redis:6379/0
+    volumes:
+      # Token de Gmail (solo lectura) creado con `python -m headless_et.gmail.authorize`.
+      - ./secrets:/app/secrets:ro
     ports:
       - "127.0.0.1:${API_PORT:-8000}:8000"
     depends_on:

@@ -7,3 +7,6 @@ __pycache__/
 dist/
 build/
 *.egg-info/
+# Credenciales locales (token de Gmail, client_secret de Google)
+secrets/
+client_secret*.json
