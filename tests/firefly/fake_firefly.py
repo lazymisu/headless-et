@@ -17,6 +17,7 @@ class FakeFirefly:
         self.attachments: dict[str, dict[str, Any]] = {}
         self.uploads: dict[str, bytes] = {}
         self.links: list[dict[str, Any]] = []
+        self.accounts: dict[str, dict[str, Any]] = {}
         self.page_size = page_size
         # Queued faults: each request pops one and raises it (exception) or answers it (status).
         self.faults: list[Exception | int] = []
@@ -47,6 +48,19 @@ class FakeFirefly:
             journal["date"] = f"{journal['date'].isoformat()}T00:00:00-05:00"
         self.groups[group_id] = {"group_title": None, "transactions": [journal]}
         return group_id
+
+    def add_account(self, name: str, balance: str, *, type: str = "asset", **extra: Any) -> str:
+        account_id = self._new_id()
+        self.accounts[account_id] = {
+            "name": name,
+            "type": type,
+            "currency_code": "PEN",
+            "current_balance": balance,
+            "active": True,
+            "include_net_worth": True,
+            **extra,
+        }
+        return account_id
 
     def split(self, group_id: str) -> dict[str, Any]:
         return self.groups[group_id]["transactions"][0]
@@ -98,6 +112,28 @@ class FakeFirefly:
                 )
             ]
             return httpx.Response(200, json=self._page(ids, int(params.get("page", 1))))
+
+        if method == "GET" and path == "/accounts":
+            ids = [i for i, a in self.accounts.items() if a["type"] == params.get("type", "asset")]
+            page = int(params.get("page", 1))
+            chunk = ids[(page - 1) * self.page_size : page * self.page_size]
+            return httpx.Response(
+                200,
+                json={
+                    "data": [
+                        {"type": "accounts", "id": i, "attributes": self.accounts[i]} for i in chunk
+                    ],
+                    "meta": {
+                        "pagination": {
+                            "total": len(ids),
+                            "count": len(chunk),
+                            "per_page": self.page_size,
+                            "current_page": page,
+                            "total_pages": max(1, -(-len(ids) // self.page_size)),
+                        }
+                    },
+                },
+            )
 
         if method == "GET" and path == "/search/transactions":
             match = re.fullmatch(

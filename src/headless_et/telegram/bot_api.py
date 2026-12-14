@@ -1,4 +1,4 @@
-"""Thin async wrapper over the three Telegram Bot API methods this flow uses."""
+"""Thin async wrapper over the Telegram Bot API methods this flow uses."""
 
 from __future__ import annotations
 
@@ -29,6 +29,8 @@ class BotApi(Protocol):
     async def answer_callback_query(
         self, callback_query_id: str, text: str | None = None
     ) -> None: ...
+
+    async def send_chat_action(self, chat_id: int, action: str = "typing") -> None: ...
 
 
 class HttpBotApi:
@@ -67,3 +69,6 @@ class HttpBotApi:
         if text:
             payload["text"] = text
         await self._call("answerCallbackQuery", payload)
+
+    async def send_chat_action(self, chat_id, action="typing"):
+        await self._call("sendChatAction", {"chat_id": chat_id, "action": action})

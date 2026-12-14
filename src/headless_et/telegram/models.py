@@ -26,11 +26,15 @@ class ExpenseDraft(BaseModel):
     date: date
     source_text: str
     candidates: list[Candidate] = Field(default_factory=list)
+    seq: int = 0
+    """Position when one message holds several expenses (proposed by the agent)."""
+    proposed_by_agent: bool = False
 
     @property
     def external_id(self) -> str:
         """Stable evidence id: the Telegram message that originated the movement."""
-        return f"telegram:{self.chat_id}:{self.message_id}"
+        base = f"telegram:{self.chat_id}:{self.message_id}"
+        return f"{base}:{self.seq}" if self.seq else base
 
     @property
     def tags(self) -> list[str]:

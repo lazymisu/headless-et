@@ -156,6 +156,23 @@ class NewTransaction(_FireflyModel):
         return payload
 
 
+class Account(_FireflyModel):
+    """A Firefly account (``/api/v1/accounts``), with its balance as Firefly computes it."""
+
+    id: str
+    name: str
+    type: str
+    currency_code: str | None = None
+    current_balance: Decimal = Decimal(0)
+    active: bool = True
+    include_net_worth: bool = True
+
+    @classmethod
+    def from_api(cls, data: dict[str, Any]) -> Account:
+        attributes = data.get("attributes", {})
+        return cls(id=str(data["id"]), **attributes)
+
+
 class AttachmentRef(_FireflyModel):
     id: str
     filename: str

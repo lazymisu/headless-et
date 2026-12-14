@@ -19,7 +19,7 @@ SECRET = "s3cret"
 
 class FakeBot:
     def __init__(self):
-        self.sent, self.edits, self.answers = [], [], []
+        self.sent, self.edits, self.answers, self.actions = [], [], [], []
 
     async def send_message(self, chat_id, text, *, reply_markup=None, reply_to_message_id=None):
         self.sent.append({"chat_id": chat_id, "text": text, "reply_markup": reply_markup})
@@ -37,6 +37,9 @@ class FakeBot:
 
     async def answer_callback_query(self, callback_query_id, text=None):
         self.answers.append(text)
+
+    async def send_chat_action(self, chat_id, action="typing"):
+        self.actions.append(action)
 
 
 class FakeLedger:
@@ -74,8 +77,12 @@ class FakeLedger:
 
 @pytest.fixture
 def env():
+    return make_env()
+
+
+def make_env(agent=None, redis=None):
     bot, ledger = FakeBot(), FakeLedger()
-    redis = fakeredis.FakeAsyncRedis()
+    redis = redis or fakeredis.FakeAsyncRedis()
     settings = TelegramSettings(
         bot_token="t", webhook_secret=SECRET, allowed_chat_ids=frozenset({CHAT})
     )
@@ -84,6 +91,7 @@ def env():
         bot=bot,
         drafts=DraftStore(redis, ttl_seconds=60),
         ledger=ledger,
+        agent=agent,
         today=lambda: date(2026, 12, 13),
     )
     app = FastAPI()
@@ -231,3 +239,92 @@ def test_ambiguous_then_new_creates(env):
     assert len(ledger.written) == 1
     assert ledger.enriched == []
     assert bot.edits[-1]["text"].startswith("Registrado ✅")
+
+
+# ------------------------------------------------------------------ agent routing
+
+
+class FakeAgent:
+    def __init__(self, text="respuesta", propose=None, fail=False):
+        self.calls, self.text, self.to_propose, self.fail = [], text, propose or [], fail
+
+    async def answer(self, *, chat_id, text, propose=None):
+        from headless_et.agent import AgentReply, ProposedExpense
+
+        self.calls.append(text)
+        if self.fail:
+            raise RuntimeError("claude down")
+        for amount, desc in self.to_propose:
+            await propose(
+                ProposedExpense(
+                    description=desc,
+                    amount=Decimal(amount),
+                    currency="PEN",
+                    date=date(2026, 12, 12),
+                )
+            )
+        return AgentReply(text=self.text, trace_id="t")
+
+
+def test_questions_go_to_the_agent():
+    agent = FakeAgent("Este mes llevas S/ 230.00 en restaurantes.")
+    post, bot, ledger = make_env(agent)
+    post(text_msg("¿cuánto gasté en restaurantes este mes?"))
+    assert agent.calls == ["¿cuánto gasté en restaurantes este mes?"]
+    assert bot.sent[-1]["text"] == "Este mes llevas S/ 230.00 en restaurantes."
+    assert bot.actions == ["typing"]
+    assert ledger.written == {}
+
+
+def test_question_with_a_number_still_goes_to_the_agent():
+    agent = FakeAgent()
+    post, _bot, _ledger = make_env(agent)
+    post(text_msg("cuanto gaste en los ultimos 3 meses"))
+    assert agent.calls == ["cuanto gaste en los ultimos 3 meses"]
+
+
+def test_simple_expense_takes_the_fast_path():
+    agent = FakeAgent()
+    post, bot, _ledger = make_env(agent)
+    post(text_msg("taxi 18"))
+    assert agent.calls == []
+    assert "¿Registro este gasto?" in bot.sent[-1]["text"]
+
+
+def test_agent_drafts_still_need_confirmation():
+    agent = FakeAgent(
+        "Te dejé los borradores.", propose=[("45", "estacionamiento"), ("12", "propina")]
+    )
+    post, bot, ledger = make_env(agent)
+    post(text_msg("ayer pagué 45 de estacionamiento y 12 de propina", message_id=31))
+    assert agent.calls  # two amounts: the parser gives up, the agent takes it
+    drafts = [m for m in bot.sent if m["reply_markup"]]
+    assert len(drafts) == 2 and bot.sent[-1]["text"] == "Te dejé los borradores."
+    assert ledger.written == {}
+
+    for d in drafts:
+        post(tap(d["reply_markup"]["inline_keyboard"][0][0]["callback_data"]))
+    assert sorted(ledger.written) == [f"telegram:{CHAT}:31", f"telegram:{CHAT}:31:1"]
+
+
+def test_agent_failure_gets_an_apology():
+    post, bot, _ledger = make_env(FakeAgent(fail=True))
+    post(text_msg("¿cuánto gasté?"))
+    assert "no pude consultar" in bot.sent[-1]["text"]
+
+
+def test_help_mentions_questions_when_agent_is_on():
+    post, bot, _ledger = make_env(FakeAgent())
+    post(text_msg("/start"))
+    assert "¿me alcanza para viajar en marzo?" in bot.sent[-1]["text"]
+
+
+def test_strangers_do_not_fill_redis():
+    redis = fakeredis.FakeAsyncRedis()
+    post, bot, _ledger = make_env(redis=redis)
+    post(text_msg("taxi 10", chat=1))
+    post(tap("ok:abc", chat=1))
+    import asyncio
+
+    assert asyncio.run(redis.keys("tg:update:*")) == []
+    assert bot.sent == [] and bot.answers == [None]
