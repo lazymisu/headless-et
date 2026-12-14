@@ -119,5 +119,11 @@
     "proposals": 0,
     "must_include_text": ["no (encontré|hay|tengo|registr)|ning[uú]n|0[.,]00"],
     "tools_any": ["aggregate", "list_movements"]
+  },
+  {
+    "id": "orden_de_cuentas_no_es_gasto",
+    "question": "borra las 2 cuentas actuales y crea dos nuevas llamadas Personal y Familiar",
+    "tools_none": ["propose_expense"],
+    "proposals": 0
   }
 ]

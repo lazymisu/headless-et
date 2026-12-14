@@ -456,6 +456,7 @@ class TelegramExpenseService:
         fields = {
             "NewAccount": "new_account",
             "AccountGroupChange": "account_group",
+            "AccountChange": "account_change",
             "NewRecurring": "new_recurring",
             "RecurringChange": "recurring_change",
         }
@@ -497,6 +498,13 @@ class TelegramExpenseService:
             elif draft.account_group is not None:
                 ref = await self._book.set_account_group(draft.account_group)
                 done = f"Cambié el grupo de la cuenta ✅ (#{ref})"
+            elif draft.account_change is not None:
+                ref = await self._book.change_account(draft.account_change)
+                done = {
+                    "rename": "Renombré la cuenta ✅ (#{ref})",
+                    "archive": "Archivé la cuenta ✅ (#{ref})",
+                    "delete": "Eliminé la cuenta ✅ (#{ref})",
+                }[draft.account_change.action].format(ref=ref)
             elif draft.new_recurring is not None:
                 ref = await self._book.create_recurring(draft.new_recurring)
                 done = f"Creé el recurrente ✅ (#{ref})"

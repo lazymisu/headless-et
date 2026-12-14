@@ -215,6 +215,30 @@ class FakeFirefly:
                     }
                 },
             )
+        if (m := re.fullmatch(r"/accounts/(\d+)", path)) and method == "DELETE":
+            acc_id = m.group(1)
+            del self.accounts[acc_id]
+            # Like Firefly: the account's transactions go with it.
+            self.groups = {
+                gid: g
+                for gid, g in self.groups.items()
+                if not any(
+                    acc_id in (str(t.get("source_id")), str(t.get("destination_id")))
+                    for t in g["transactions"]
+                )
+            }
+            return httpx.Response(204)
+        if (m := re.fullmatch(r"/accounts/(\d+)/transactions", path)) and method == "GET":
+            acc_id = m.group(1)
+            ids = [
+                gid
+                for gid, g in self.groups.items()
+                if any(
+                    acc_id in (str(t.get("source_id")), str(t.get("destination_id")))
+                    for t in g["transactions"]
+                )
+            ]
+            return httpx.Response(200, json=self._page(ids, page))
         if (m := re.fullmatch(r"/accounts/(\d+)", path)) and method == "PUT":
             self.accounts[m.group(1)].update(json.loads(request.content))
             return httpx.Response(

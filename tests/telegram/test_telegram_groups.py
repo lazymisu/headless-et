@@ -6,6 +6,7 @@ from decimal import Decimal
 from test_telegram_flow import make_env, tap, text_msg
 
 from headless_et.accounts import (
+    AccountChange,
     GroupAccount,
     GroupGuesser,
     InMemoryAccountBook,
@@ -168,6 +169,25 @@ def test_recurring_needs_confirmation_and_can_be_changed():
     post2(tap(buttons(draft)[1]["callback_data"]))  # Cancelar
     assert bot2.edits[-1]["text"] == "Descartado. No cambié nada."
     assert book._recurrences[0].active
+
+
+def test_account_order_becomes_account_drafts_not_an_expense():
+    """The real bug: «borra las 2 cuentas…» became an expense of S/ 2.00."""
+    book = InMemoryAccountBook(accounts())
+    rename = AccountChange(account_id="1", account_name="BCP", action="rename", new_name="Personal")
+    archive = AccountChange(account_id="3", account_name="Interbank Casa", action="archive")
+    post, bot, ledger, _ = env(agent=ActionAgent(rename, archive), book=book)
+    post(text_msg("borra las 2 cuentas actuales y crea dos nuevas llamadas Personal y Familiar"))
+    drafts = [m for m in bot.sent if m["reply_markup"]]
+    assert [d["text"].startswith("¿Lo guardo?") for d in drafts] == [True, True]
+    assert "BCP → Personal" in drafts[0]["text"]
+    assert all("¿Registro este gasto?" not in m["text"] for m in bot.sent)
+    post(tap(buttons(drafts[0])[0]["callback_data"]))
+    assert bot.edits[-1]["text"].startswith("Renombré la cuenta ✅")
+    post(tap(buttons(drafts[1])[0]["callback_data"], cq_id="cq2"))
+    assert bot.edits[-1]["text"].startswith("Archivé la cuenta ✅")
+    assert [a.name for a in book._accounts] == ["Personal"]
+    assert ledger.written == {}
 
 
 def test_failed_action_can_be_retried():

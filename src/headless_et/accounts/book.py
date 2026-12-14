@@ -23,6 +23,7 @@ from headless_et.accounts.groups import (
     notes_for,
 )
 from headless_et.accounts.specs import (
+    AccountChange,
     AccountGroupChange,
     NewAccount,
     NewRecurring,
@@ -89,6 +90,10 @@ class AccountBook(AccountDirectory, Protocol):
     async def create_account(self, spec: NewAccount) -> str: ...
 
     async def set_account_group(self, spec: AccountGroupChange) -> str: ...
+
+    async def transaction_count(self, account_id: str) -> int: ...
+
+    async def change_account(self, spec: AccountChange) -> str: ...
 
     async def create_recurring(self, spec: NewRecurring) -> str: ...
 
@@ -280,6 +285,21 @@ class FireflyAccountBook(_DirectoryMixin):
         self._invalidate()
         return spec.account_id
 
+    async def transaction_count(self, account_id: str) -> int:
+        return await self._client.count_account_transactions(account_id)
+
+    async def change_account(self, spec: AccountChange) -> str:
+        match spec.action:
+            case "rename":
+                assert spec.new_name
+                await self._client.update_account(spec.account_id, {"name": spec.new_name})
+            case "archive":
+                await self._client.update_account(spec.account_id, {"active": False})
+            case "delete":
+                await self._client.delete_account(spec.account_id)
+        self._invalidate()
+        return spec.account_id
+
     async def create_recurring(self, spec: NewRecurring) -> str:
         other_name = spec.counterparty or spec.description
         if spec.kind == "expense":
@@ -354,8 +374,10 @@ class InMemoryAccountBook(_DirectoryMixin):
         recurrences: list[RecurringInfo] | None = None,
         *,
         preferred_account_id: str | None = None,
+        transaction_counts: dict[str, int] | None = None,
     ) -> None:
         self._accounts = list(accounts or [])
+        self._counts = dict(transaction_counts or {})
         self._recurrences = list(recurrences or [])
         self._preferred_id = preferred_account_id
         self._next = 100
@@ -392,6 +414,20 @@ class InMemoryAccountBook(_DirectoryMixin):
             replace(a, group=spec.group, main=spec.main) if a.id == spec.account_id else a
             for a in self._accounts
         ]
+        return spec.account_id
+
+    async def transaction_count(self, account_id: str) -> int:
+        return self._counts.get(account_id, 0)
+
+    async def change_account(self, spec: AccountChange) -> str:
+        if spec.action == "rename":
+            assert spec.new_name
+            self._accounts = [
+                replace(a, name=spec.new_name) if a.id == spec.account_id else a
+                for a in self._accounts
+            ]
+        else:  # archived accounts are hidden, like inactive ones in Firefly
+            self._accounts = [a for a in self._accounts if a.id != spec.account_id]
         return spec.account_id
 
     async def create_recurring(self, spec: NewRecurring) -> str:

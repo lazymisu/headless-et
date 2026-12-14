@@ -8,6 +8,10 @@ Examples it understands::
     "supermercado 1.234,56 soles 03/12"
 
 No LLM here: the amount always comes from the text the user typed.
+
+It is a fast path for short notes only. Anything that reads like an instruction («borra las 2
+cuentas…»), a question, an income or transfer, or a long sentence raises :class:`ParseError` so
+the message goes to the agent instead of becoming an expense draft.
 """
 
 from __future__ import annotations
@@ -66,7 +70,64 @@ _FILLER = {
     "me",
     "costo",
     "costó",
+    "registra",
+    "anota",
+    "apunta",
 }
+
+
+_MAX_DESCRIPTION_WORDS = 6
+"""A quick note («almuerzo con los chicos 45») is short. Longer text goes to the agent."""
+
+
+def _wordset(*lines: str) -> frozenset[str]:
+    return frozenset(w for line in lines for w in line.split())
+
+
+# Words that make a message an instruction, a transfer or an income, not a quick expense note.
+# Compared after folding accents and case, against whole words.
+_COMMAND_WORDS = _wordset(
+    # change data
+    """
+    borra borrar borrame elimina eliminar eliminame quita quitar crea crear creame cambia cambiar
+    cambiame renombra renombrar archiva archivar mueve mover edita editar corrige corregir
+    actualiza actualizar modifica modificar pausa pausar reactiva reactivar cancela cancelar
+    configura configurar fija fijar pon ponme poner agrega agregar agregame anade anadir haz
+    hazme hacer deshaz separa separar
+    """,
+    # ask for something
+    """
+    muestra muestrame mostrar ensena ensename lista listar listame dame dime explica explicame
+    quiero necesito puedes podrias recuerdame avisame ayudame calcula calculame revisa revisame
+    """,
+    # not an expense: incomes and transfers
+    """
+    transferi transfiere transferir transferencia deposite depositaron deposito pagaron cobre
+    recibi ingreso ingresos
+    """,
+    # account and budget admin
+    """
+    cuentas presupuesto presupuestos recurrente recurrentes
+    """,
+)
+# A number right before one of these counts things («las 2 cuentas»), it is not money.
+_COUNT_NOUNS = _wordset(
+    """
+    cuenta cuentas tarjeta tarjetas mes meses dia dias semana semanas ano anos vez veces persona
+    personas grupo grupos movimiento movimientos gasto gastos presupuesto presupuestos categoria
+    categorias ultimos ultimas primeros primeras
+    """
+)
+
+
+def _fold(text: str) -> str:
+    return "".join(
+        c for c in unicodedata.normalize("NFKD", text) if not unicodedata.combining(c)
+    ).casefold()
+
+
+def _words(text: str) -> list[str]:
+    return re.findall(r"[a-z0-9]+", _fold(text))
 
 
 class ParseError(ValueError):
@@ -101,6 +162,10 @@ def parse_expense(text: str, *, today: date, default_currency: str) -> ParsedExp
     working = text.strip()
     if not working:
         raise ParseError("mensaje vacío")
+    if "?" in working or "¿" in working:
+        raise ParseError("parece una pregunta")
+    if _COMMAND_WORDS.intersection(_words(working)):
+        raise ParseError("parece una instrucción, no un gasto")
 
     group: str | None = None
     groups = {g.lower() for g in _GROUP_RE.findall(working)}
@@ -136,6 +201,9 @@ def parse_expense(text: str, *, today: date, default_currency: str) -> ParsedExp
     if len(matches) > 1:
         raise ParseError("encontré más de un monto")
     m = matches[0]
+    after = _words(working[m.end() :])
+    if not (m["prefix"] or m["suffix"]) and after and after[0] in _COUNT_NOUNS:
+        raise ParseError("el número cuenta cosas, no es un monto")
     amount = _to_decimal(m["num"])
     if amount <= 0:
         raise ParseError("el monto debe ser mayor que cero")
@@ -153,6 +221,8 @@ def parse_expense(text: str, *, today: date, default_currency: str) -> ParsedExp
     description = " ".join(words).strip(" ,.-")
     if not description:
         raise ParseError("falta la descripción")
+    if len(description.split()) > _MAX_DESCRIPTION_WORDS:
+        raise ParseError("es muy largo para ser un gasto rápido")
 
     return ParsedExpense(
         amount=amount, currency=currency, description=description, date=when, group=group
@@ -192,8 +262,5 @@ _QUESTION_STARTS = (
 
 def looks_like_question(text: str) -> bool:
     """Questions go to the agent even if they contain a number («¿cuánto gasté en 3 meses?»)."""
-    folded = "".join(
-        c for c in unicodedata.normalize("NFKD", text) if not unicodedata.combining(c)
-    ).casefold()
-    folded = folded.strip().lstrip("¿¡ ")
+    folded = _fold(text).strip().lstrip("¿¡ ")
     return "?" in text or "¿" in text or folded.startswith(_QUESTION_STARTS)
