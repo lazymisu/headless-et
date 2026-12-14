@@ -1,0 +1,32 @@
+From: "BCP" <notificaciones@notificacionesbcp.com.pe>
+To: cliente@example.com
+Subject: Realizaste un consumo con tu Tarjeta de =?utf-8?q?Cr=C3=A9dito?= BCP
+Date: Wed, 10 Dec 2026 13:25:04 -0500
+Message-ID: <bcp-20261210-0001@notificacionesbcp.com.pe>
+MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary="b1"
+
+--b1
+Content-Type: text/plain; charset=utf-8
+
+Ver este correo en HTML.
+
+--b1
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: quoted-printable
+
+<html><head><style>td{font-family:Arial}</style></head><body>
+<p>Hola, Cliente:</p>
+<p>Realizaste un consumo con tu Tarjeta de Cr=C3=A9dito BCP.</p>
+<table>
+<tr><td>Monto</td><td><b>S/ 45.90</b></td></tr>
+<tr><td>Empresa</td><td>TANTA LARCOMAR</td></tr>
+<tr><td>Fecha y hora</td><td>10 de diciembre de 2026 - 01:23 PM</td></tr>
+<tr><td>N=C3=BAmero de Tarjeta de Cr=C3=A9dito</td><td>************1234</td></tr>
+<tr><td>N=C3=BAmero de operaci=C3=B3n</td><td>004512</td></tr>
+</table>
+<p>Si no reconoces este consumo, ll=C3=A1manos al 311-9898.</p>
+<p>L=C3=ADnea de cr=C3=A9dito disponible: S/ 8,954.10</p>
+</body></html>
+
+--b1--

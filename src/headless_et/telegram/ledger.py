@@ -105,9 +105,9 @@ class FireflyLedgerWriter:
         for group in await self._ledger.client.find_by_external_id(tx.external_id or ""):
             return WriteResult(WriteOutcome.UNCHANGED, tx_id=group.id)
 
-        # Match without our external_id: the shared matcher treats two different external ids
-        # as two different charges, which would hide the card-email copy of this same expense.
-        matches = await self._ledger.find_matches(tx.model_copy(update={"external_id": None}))
+        # The shared matcher lets a card-email copy of this expense match (another source),
+        # but never merges it into a different Telegram message.
+        matches = await self._ledger.find_matches(tx)
         choice = self._ledger.choose(matches)
         try:
             if isinstance(choice, list):
