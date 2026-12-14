@@ -47,7 +47,7 @@ class Settings(BaseSettings):
     def transcription_config(self) -> tuple[str, str] | None:
         """(base_url, model) for the selected provider, or None if voice notes are off."""
         defaults = {
-            "openai": ("https://api.openai.com/v1", "whisper-1"),
+            "openai": ("https://api.openai.com/v1", "gpt-transcribe"),
             "local": ("http://whisper:8000/v1", "Systran/faster-whisper-small"),
         }
         provider = self.transcription_provider.strip().lower()

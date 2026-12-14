@@ -31,7 +31,7 @@ Un único cliente para cualquier servidor compatible con `POST /v1/audio/transcr
 | `TRANSCRIPTION_PROVIDER` | Servidor | Modelo por defecto |
 |---|---|---|
 | `off` (defecto) | — | — |
-| `openai` | API de OpenAI (necesita `TRANSCRIPTION_API_KEY`) | `whisper-1` |
+| `openai` | API de OpenAI (necesita `TRANSCRIPTION_API_KEY`) | `gpt-transcribe` (`whisper-1` está obsoleto) |
 | `local` | contenedor `whisper` (Speaches, faster-whisper) en docker-compose | `Systran/faster-whisper-small` |
 
 `TRANSCRIPTION_BASE_URL` y `TRANSCRIPTION_MODEL` sobreescriben los valores por defecto (por

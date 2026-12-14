@@ -29,6 +29,22 @@ async def test_posts_multipart_with_model_language_and_key():
     assert b'filename="nota.ogg"' in seen["body"]
 
 
+async def test_gpt_transcribe_gets_language_list():
+    seen = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["body"] = request.content
+        return httpx.Response(200, json={"text": "taxi 18 soles", "languages": [{"code": "es"}]})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+        stt = OpenAICompatibleTranscriber(
+            http, base_url="https://api.openai.com/v1", model="gpt-transcribe", api_key="k"
+        )
+        assert await stt.transcribe(b"x", "a.ogg", "audio/ogg") == "taxi 18 soles"
+    assert b'name="languages[]"\r\n\r\nes' in seen["body"]
+    assert b'name="language"\r\n' not in seen["body"]
+
+
 async def test_local_server_needs_no_key_and_errors_are_wrapped():
     def handler(request: httpx.Request) -> httpx.Response:
         assert "authorization" not in request.headers
@@ -46,7 +62,7 @@ def test_provider_selection_from_env():
     assert Settings(transcription_provider="openai").transcription_config is None
     assert Settings(
         transcription_provider="openai", transcription_api_key="k"
-    ).transcription_config == ("https://api.openai.com/v1", "whisper-1")
+    ).transcription_config == ("https://api.openai.com/v1", "gpt-transcribe")
     assert Settings(transcription_provider="local").transcription_config == (
         "http://whisper:8000/v1",
         "Systran/faster-whisper-small",

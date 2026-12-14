@@ -43,9 +43,14 @@ class OpenAICompatibleTranscriber:
     async def transcribe(self, audio: bytes, filename: str, mime_type: str) -> str:
         if len(audio) > MAX_AUDIO_BYTES:
             raise TranscriptionError("audio too large")
-        data = {"model": self._model, "response_format": "json"}
+        # Every supported server answers JSON with a "text" field by default.
+        data: dict[str, str | list[str]] = {"model": self._model}
         if self._language:
-            data["language"] = self._language
+            # OpenAI's gpt-transcribe takes a list of language hints; Whisper models take one.
+            if self._model.startswith("gpt-transcribe"):
+                data["languages[]"] = [self._language]
+            else:
+                data["language"] = self._language
         headers = {"Authorization": f"Bearer {self._api_key}"} if self._api_key else {}
         try:
             resp = await self._client.post(
