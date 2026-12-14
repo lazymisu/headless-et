@@ -80,7 +80,7 @@ def env():
     return make_env()
 
 
-def make_env(agent=None, redis=None, categorizer=None, budgets=None):
+def make_env(agent=None, redis=None, categorizer=None, budgets=None, groups=None, book=None):
     bot, ledger = FakeBot(), FakeLedger()
     redis = redis or fakeredis.FakeAsyncRedis()
     settings = TelegramSettings(
@@ -95,6 +95,8 @@ def make_env(agent=None, redis=None, categorizer=None, budgets=None):
         today=lambda: date(2026, 12, 13),
         categorizer=categorizer,
         budgets=budgets,
+        groups=groups,
+        book=book,
     )
     app = FastAPI()
     app.include_router(build_telegram_router(webhook_secret=SECRET, service=service))

@@ -173,6 +173,8 @@ class Account(_FireflyModel):
     monthly_payment_date: datetime | None = None
     """Credit cards: the day of the month the statement is due."""
     credit_card_type: str | None = None
+    notes: str | None = None
+    """Free text. ``grupo: familiar`` puts an asset account in the familiar group."""
 
     @classmethod
     def from_api(cls, data: dict[str, Any]) -> Account:
@@ -250,3 +252,89 @@ class Bill(_FireflyModel):
         ]
         attributes["pay_dates"] = attributes.get("pay_dates") or []
         return cls(id=str(data["id"]), **attributes)
+
+
+class RecurrenceTransaction(_FireflyModel):
+    """The transaction a recurrence creates each time it fires."""
+
+    id: str | None = None
+    description: str
+    amount: Decimal
+    currency_code: str | None = None
+    source_id: str | None = None
+    source_name: str | None = None
+    destination_id: str | None = None
+    destination_name: str | None = None
+    category_name: str | None = None
+    budget_name: str | None = None
+
+    @field_serializer("amount")
+    def _serialize_amount(self, value: Decimal) -> str:
+        return format(value, "f")
+
+
+class RecurrenceRepetition(_FireflyModel):
+    type: str
+    """``daily``, ``weekly``, ``ndom``, ``monthly`` or ``yearly``."""
+    moment: str = ""
+    """Monthly: the day of the month (``"15"``)."""
+    skip: int = 0
+    weekend: int = 1
+    occurrences: list[date] = Field(default_factory=list)
+    """Next dates Firefly will create the transaction on."""
+
+
+class Recurrence(_FireflyModel):
+    """A Firefly recurring transaction (``/api/v1/recurrences``)."""
+
+    id: str
+    type: TransactionType
+    title: str
+    active: bool = True
+    first_date: date | None = None
+    latest_date: date | None = None
+    repeat_until: date | None = None
+    notes: str | None = None
+    repetitions: list[RecurrenceRepetition] = Field(default_factory=list)
+    transactions: list[RecurrenceTransaction] = Field(default_factory=list)
+
+    @classmethod
+    def from_api(cls, data: dict[str, Any]) -> Recurrence:
+        attributes = dict(data.get("attributes", {}))
+        for key in ("first_date", "latest_date", "repeat_until"):
+            if isinstance(attributes.get(key), str):
+                attributes[key] = attributes[key][:10]
+        reps = []
+        for rep in attributes.get("repetitions") or []:
+            rep = dict(rep)
+            rep["moment"] = str(rep.get("moment") or "")
+            rep["occurrences"] = [str(o)[:10] for o in rep.get("occurrences") or []]
+            reps.append(rep)
+        attributes["repetitions"] = reps
+        txs = []
+        for tx in attributes.get("transactions") or []:
+            tx = {k: v for k, v in tx.items() if v is not None}
+            for key in ("id", "source_id", "destination_id"):
+                if key in tx:
+                    tx[key] = str(tx[key])
+            txs.append(tx)
+        attributes["transactions"] = txs
+        return cls(id=str(data["id"]), **attributes)
+
+    @property
+    def first(self) -> RecurrenceTransaction | None:
+        return self.transactions[0] if self.transactions else None
+
+    @property
+    def next_date(self) -> date | None:
+        dates = sorted(d for r in self.repetitions for d in r.occurrences)
+        return dates[0] if dates else None
+
+
+class Category(_FireflyModel):
+    id: str
+    name: str
+
+    @classmethod
+    def from_api(cls, data: dict[str, Any]) -> Category:
+        return cls(id=str(data["id"]), **data.get("attributes", {}))

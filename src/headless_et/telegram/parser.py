@@ -45,6 +45,7 @@ _AMOUNT_RE = re.compile(
     re.IGNORECASE,
 )
 _DATE_RE = re.compile(r"\b(?P<d>\d{1,2})/(?P<m>\d{1,2})(?:/(?P<y>\d{2,4}))?\b")
+_GROUP_RE = re.compile(r"(?:^|\s)[#(]?(familiar|personal)\)?(?=\s|$|[,.])", re.IGNORECASE)
 _RELATIVE_DAYS = {"hoy": 0, "ayer": 1, "anteayer": 2, "antier": 2}
 _FILLER = {
     "gaste",
@@ -78,6 +79,8 @@ class ParsedExpense:
     currency: str
     description: str
     date: date
+    group: str | None = None
+    """«familiar» or «personal» if the message names the group («taxi 18 familiar»)."""
 
 
 def _to_decimal(raw: str) -> Decimal:
@@ -98,6 +101,12 @@ def parse_expense(text: str, *, today: date, default_currency: str) -> ParsedExp
     working = text.strip()
     if not working:
         raise ParseError("mensaje vacío")
+
+    group: str | None = None
+    groups = {g.lower() for g in _GROUP_RE.findall(working)}
+    if len(groups) == 1:
+        group = groups.pop()
+        working = _GROUP_RE.sub(" ", working)
 
     # Date: explicit dd/mm[/yyyy] first, then relative words.
     when = today
@@ -145,7 +154,9 @@ def parse_expense(text: str, *, today: date, default_currency: str) -> ParsedExp
     if not description:
         raise ParseError("falta la descripción")
 
-    return ParsedExpense(amount=amount, currency=currency, description=description, date=when)
+    return ParsedExpense(
+        amount=amount, currency=currency, description=description, date=when, group=group
+    )
 
 
 _QUESTION_STARTS = (

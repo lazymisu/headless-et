@@ -4,11 +4,12 @@ from __future__ import annotations
 
 from redis.asyncio import Redis
 
-from headless_et.telegram.models import BudgetDraft, ExpenseDraft
+from headless_et.telegram.models import ActionDraft, BudgetDraft, ExpenseDraft
 
 _DRAFT_KEY = "tg:draft:{}"
 _UPDATE_KEY = "tg:update:{}"
 _BUDGET_KEY = "tg:budget:{}"
+_ACTION_KEY = "tg:action:{}"
 
 
 class DraftStore:
@@ -48,6 +49,18 @@ class DraftStore:
 
     async def delete_budget(self, draft_id: str) -> bool:
         return bool(await self._redis.delete(_BUDGET_KEY.format(draft_id)))
+
+    async def save_action(self, draft: ActionDraft) -> None:
+        await self._redis.set(
+            _ACTION_KEY.format(draft.draft_id), draft.model_dump_json(), ex=self._ttl
+        )
+
+    async def claim_action(self, draft_id: str) -> ActionDraft | None:
+        raw = await self._redis.getdel(_ACTION_KEY.format(draft_id))
+        return ActionDraft.model_validate_json(raw) if raw else None
+
+    async def delete_action(self, draft_id: str) -> bool:
+        return bool(await self._redis.delete(_ACTION_KEY.format(draft_id)))
 
     async def first_time_seen(self, update_id: int) -> bool:
         """Telegram retries webhooks; process each update_id once (kept 1 day)."""

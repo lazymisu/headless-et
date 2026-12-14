@@ -15,6 +15,7 @@ from decimal import Decimal
 from enum import StrEnum
 from typing import Protocol
 
+from headless_et.accounts.groups import Group, split_budget_name
 from headless_et.agent.primitives import _fold
 from headless_et.firefly import Budget, BudgetLimit, FireflyClient
 
@@ -37,6 +38,16 @@ class BudgetPlan:
     currency: str
     start: date
     end: date
+
+    @property
+    def group(self) -> Group:
+        """«Supermercado (Familiar)» is a familiar budget; a name without suffix is personal."""
+        return split_budget_name(self.name)[1]
+
+    @property
+    def base_name(self) -> str:
+        """The name without the group suffix: the category whose spending it covers."""
+        return split_budget_name(self.name)[0]
 
 
 class BudgetSource(Protocol):

@@ -148,8 +148,12 @@ class Filters(_Input):
     uncategorized_only: bool = False
     min_amount: Decimal | None = None
     max_amount: Decimal | None = None
+    group: Literal["personal", "familiar"] | None = None
+    """Only movements of accounts in this group. None: both groups together."""
 
     def match(self, m: Movement) -> bool:
+        if self.group and (m.group or "personal") != self.group:
+            return False
         if self.type != "all" and m.type != _TYPE_ALIASES[self.type]:
             return False
         if self.currency and m.currency.upper() != self.currency.upper():
@@ -209,6 +213,7 @@ GroupBy = Literal[
     "tag",
     "budget",
     "account",
+    "group",
     "month",
     "week",
     "day",
@@ -234,6 +239,8 @@ class ProjectInput(_Input):
     """``YYYY-MM-DD``, or ``YYYY-MM`` for the end of that month."""
     planned: list[PlannedExpense] = Field(default_factory=list)
     lookback_months: int = Field(default=3, ge=1, le=12)
+    group: Literal["personal", "familiar"] | None = None
+    """Project only this group's accounts and movements. None: both together."""
 
     def until_date(self) -> date:
         if len(self.until) == 7:
@@ -270,6 +277,8 @@ def _key_fn(group_by: GroupBy) -> Callable[[Movement], list[str]]:
             return lambda m: [m.budget or "(sin presupuesto)"]
         case "account":
             return lambda m: [m.account or "(sin cuenta)"]
+        case "group":
+            return lambda m: [m.group or "personal"]
         case "month":
             return lambda m: [f"{m.date:%Y-%m} ({_MONTHS_ES[m.date.month - 1]})"]
         case "week":
@@ -414,6 +423,11 @@ async def project(
     history = await view.movements(lb_start, lb_end)
     mtd = await view.movements(today.replace(day=1), today)
     balances: list[Balance] = await view.balances()
+    if args.group:
+        g = args.group
+        history = [m for m in history if (m.group or "personal") == g]
+        mtd = [m for m in mtd if (m.group or "personal") == g]
+        balances = [b for b in balances if (b.group or "personal") == g]
 
     months = Decimal(args.lookback_months)
     days_ahead = (until - today).days
@@ -483,6 +497,7 @@ async def project(
     return {
         "today": today.isoformat(),
         "until": until.isoformat(),
+        "group": args.group or "personal y familiar juntos",
         "days_ahead": days_ahead,
         "lookback": {**_period_out(lb_start, lb_end), "months": args.lookback_months},
         "lookback_movements": len(history),

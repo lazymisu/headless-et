@@ -6,6 +6,14 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from headless_et.accounts.groups import Group
+from headless_et.accounts.specs import (
+    AccountGroupChange,
+    NewAccount,
+    NewRecurring,
+    RecurringChange,
+)
+
 
 class Candidate(BaseModel):
     """An existing ledger movement that may be the same expense the user just typed."""
@@ -47,6 +55,15 @@ class ExpenseDraft(BaseModel):
     seq: int = 0
     """Position when one message holds several expenses (proposed by the agent)."""
     proposed_by_agent: bool = False
+    group: Group | None = None
+    """«personal» or «familiar». None: the person picks it with the buttons on the draft."""
+    account_id: str | None = None
+    """Asset account the expense comes out of (the group's default if not set)."""
+    account_name: str | None = None
+    requested_group: Group | None = None
+    """Group the person named in the message, if any."""
+    groups_available: list[Group] = Field(default_factory=list)
+    """Groups with accounts, so the draft offers only those."""
 
     @property
     def external_id(self) -> str:
@@ -70,3 +87,30 @@ class BudgetDraft(BaseModel):
     currency: str
     previous: str | None = None
     """Current amount of this budget, formatted, if it already has one."""
+    group: Group = "personal"
+
+
+class ActionDraft(BaseModel):
+    """A change to accounts or recurrences the agent proposed, waiting for confirmation."""
+
+    draft_id: str
+    chat_id: int
+    new_account: NewAccount | None = None
+    account_group: AccountGroupChange | None = None
+    new_recurring: NewRecurring | None = None
+    recurring_change: RecurringChange | None = None
+
+    @property
+    def spec(self) -> NewAccount | AccountGroupChange | NewRecurring | RecurringChange:
+        for value in (
+            self.new_account,
+            self.account_group,
+            self.new_recurring,
+            self.recurring_change,
+        ):
+            if value is not None:
+                return value
+        raise ValueError("empty action draft")
+
+    def summary(self) -> str:
+        return self.spec.summary()

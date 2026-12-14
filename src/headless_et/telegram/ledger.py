@@ -72,7 +72,7 @@ def to_new_transaction(draft: ExpenseDraft, *, source_account_id: str | None) ->
         description=draft.description,
         merchant=draft.merchant,
         currency_code=draft.currency,
-        source_id=source_account_id or None,
+        source_id=draft.account_id or source_account_id or None,
         category_name=draft.category,
         budget_name=draft.budget,
         tags=draft.tags,

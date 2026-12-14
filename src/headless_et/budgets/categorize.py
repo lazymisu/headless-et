@@ -23,6 +23,7 @@ from datetime import date, timedelta
 from pathlib import Path
 from typing import Literal, Protocol
 
+from headless_et.accounts.groups import DEFAULT_GROUP, Group, split_budget_name
 from headless_et.agent.ledger_view import LedgerView, Movement
 from headless_et.agent.primitives import _fold
 from headless_et.budgets.plans import same_name
@@ -193,6 +194,10 @@ class Categorization:
 class Categorizer(Protocol):
     async def suggest(self, description: str, merchant: str | None) -> Categorization | None: ...
 
+    async def budget_for(self, category: str, group: Group) -> str | None:
+        """The budget of ``group`` that covers ``category``, if there is one."""
+        ...
+
 
 class BudgetNames(Protocol):
     async def names(self) -> list[str]: ...
@@ -276,5 +281,18 @@ class RuleCategorizer:
             if category is None:
                 return None
             found = Categorization(category, "rule")
-        budget = next((b for b in self._budget_names or [] if same_name(b, found.category)), None)
-        return Categorization(found.category, found.reason, budget)
+        return Categorization(found.category, found.reason, self._budget(found.category))
+
+    def _budget(self, category: str, group: Group = DEFAULT_GROUP) -> str | None:
+        for name in self._budget_names or []:
+            base, budget_group = split_budget_name(name)
+            if budget_group == group and same_name(base, category):
+                return name
+        return None
+
+    async def budget_for(self, category: str, group: Group) -> str | None:
+        try:
+            await self._refresh()
+        except Exception:
+            self._history, self._budget_names = self._history or {}, self._budget_names or []
+        return self._budget(category, group)

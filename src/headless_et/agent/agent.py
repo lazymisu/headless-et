@@ -20,12 +20,14 @@ from zoneinfo import ZoneInfo
 
 import anthropic
 
+from headless_et.accounts import AccountBook
 from headless_et.agent.history import HistoryStore
 from headless_et.agent.ledger_view import LedgerView
 from headless_et.agent.numbers import number_values, ungrounded_numbers
 from headless_et.agent.prompt import SYSTEM_PROMPT
 from headless_et.agent.tools import (
     TOOLS,
+    ActionProposer,
     BudgetProposer,
     Proposer,
     ToolError,
@@ -86,7 +88,9 @@ class FinanceAgent:
         default_currency: str = "PEN",
         today: Callable[[], date] | None = None,
         budgets: BudgetSource | None = None,
+        book: AccountBook | None = None,
     ) -> None:
+        self._book = book
         self._client = client
         self._budgets = budgets
         self._view = view
@@ -173,6 +177,7 @@ class FinanceAgent:
         text: str,
         propose: Proposer | None = None,
         propose_budget: BudgetProposer | None = None,
+        propose_action: ActionProposer | None = None,
     ) -> AgentReply:
         today = self._today()
         stamped = (
@@ -197,6 +202,8 @@ class FinanceAgent:
             propose=propose,
             budgets=self._budgets,
             propose_budget=propose_budget,
+            book=self._book,
+            propose_action=propose_action,
         )
         trace_id = self._tracer.new_trace_id()
         reply = AgentReply(text="", trace_id=trace_id)

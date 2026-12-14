@@ -14,6 +14,7 @@ tarjetas en Gmail, y responde preguntas en lenguaje natural con cifras reales.
 src/headless_et/      # paquete principal
   main.py             # app FastAPI (GET /health) y planificador de avisos
   config.py           # configuración desde variables de entorno (pydantic-settings)
+  accounts/           # grupos de cuentas (personal / familiar) y recurrentes
   budgets/            # presupuestos mensuales, su estado y auto-categorización
   alerts/             # reglas de avisos, envío con límites y planificador
 tests/                # pytest
@@ -49,6 +50,38 @@ por la red privada (Tailscale).
 1. Abre http://localhost:8080 y crea la cuenta de usuario.
 2. Ve a *Opciones → Perfil → OAuth → Personal Access Tokens* y crea un token.
 3. Pégalo en `FIREFLY_TOKEN` dentro de `.env` y reinicia la API: `docker compose up -d api`.
+
+## Cuentas personales y familiares
+
+Un solo libro de Firefly con dos grupos de cuentas de activo: **personal** y **familiar**. Firefly
+no tiene grupos de cuentas, así que el grupo va en las *notas* de cada cuenta de activo:
+
+```
+grupo: familiar
+```
+
+Una cuenta sin esa línea es personal, así que un libro que nunca usó grupos sigue igual. Con
+`grupo: familiar, principal` marcas la cuenta que el bot usa por defecto para los gastos de ese
+grupo (si no hay ninguna marcada, usa `FIREFLY_SOURCE_ACCOUNT_ID` en personal o la primera cuenta
+que no sea tarjeta). Puedes editar las notas en Firefly o pedírselo al bot.
+
+Todo se gestiona desde el chat, siempre con un borrador y un botón de confirmación:
+
+- **Cuentas**: «crea la cuenta BBVA Casa en familiar con 300 de saldo», «pasa la Visa Casa a
+  familiar», «¿cuánto tenemos en las cuentas familiares?».
+- **Recurrentes** (gastos e ingresos mensuales de Firefly, que se registran solos): «el alquiler
+  de 1500 se paga el 5 de la cuenta familiar», «me pagan 4000 el 28», «sube Netflix a 50»,
+  «pausa el gimnasio», «¿cuánto pagamos en fijos al mes?».
+- **Presupuestos por grupo**: los presupuestos de Firefly son globales y con nombre único, así que
+  uno familiar lleva el grupo en el nombre: «Supermercado (Familiar)». Solo cuenta los gastos de
+  las cuentas familiares; «Supermercado» (sin sufijo) cuenta los personales.
+- **Cada gasto nuevo** va a un grupo: el que digas («súper 200 familiar»), el único que exista,
+  o el de la cuenta que usaste para ese comercio en los últimos 6 meses. Si no está claro, el
+  borrador trae botones *Personal* / *Familiar* que registran con un toque, y siempre puedes
+  *Cambiar* el grupo antes de confirmar. El presupuesto sugerido se ajusta al grupo.
+- **Consultas**: el agente filtra por grupo («¿cuánto gastamos en casa este mes?») o suma ambos,
+  y puede proyectar el saldo de un solo grupo. Las transferencias entre grupos no cuentan como
+  gasto ni ingreso.
 
 ## Presupuestos, categorías y avisos
 
