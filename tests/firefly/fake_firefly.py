@@ -267,6 +267,12 @@ class FakeFirefly:
                 return httpx.Response(204)
             if method == "PUT":
                 body = json.loads(request.content)
+                if not body.get("transactions"):
+                    # Real Firefly 6.7.17: «Se necesita al menos una transacción».
+                    return httpx.Response(
+                        422,
+                        json={"message": "invalid", "errors": {"transactions": ["required"]}},
+                    )
                 for change in body.pop("transactions", []):
                     for tx in self.recurrences[rec_id]["transactions"]:
                         if tx["id"] == change.get("id"):

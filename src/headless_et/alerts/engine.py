@@ -31,6 +31,7 @@ from headless_et.alerts.rules import (
     budget_alerts,
     card_dues,
     due_alerts,
+    recurring_dues,
 )
 from headless_et.budgets import BudgetSource, month_bounds, statuses
 from headless_et.firefly import FireflyClient
@@ -47,7 +48,7 @@ class DueSource(Protocol):
 
 
 class FireflyDues:
-    """Bills and credit-card payment days from Firefly."""
+    """Bills, credit-card payment days and recurring expenses from Firefly."""
 
     def __init__(self, client: FireflyClient) -> None:
         self._client = client
@@ -58,7 +59,14 @@ class FireflyDues:
             today - timedelta(days=20), today + timedelta(days_ahead)
         )
         accounts = await self._client.list_accounts("asset")
-        return bill_dues(bills, today, days_ahead) + card_dues(accounts, today, days_ahead)
+        dues = bill_dues(bills, today, days_ahead) + card_dues(accounts, today, days_ahead)
+        try:
+            recurrences = await self._client.list_recurrences()
+        except Exception:
+            # Bills and cards still go out if recurrences can't be read.
+            log.warning("could not read recurring transactions", exc_info=True)
+            recurrences = []
+        return dues + recurring_dues(recurrences, today, days_ahead)
 
 
 class AlertState(Protocol):

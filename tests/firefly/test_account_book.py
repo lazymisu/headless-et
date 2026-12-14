@@ -169,3 +169,54 @@ async def test_change_recurrence(client, fake):
     assert (await b.recurrences())[0].active is False
     await b.change_recurring(change.model_copy(update={"action": "delete"}))
     assert await b.recurrences() == []
+
+
+async def test_pause_and_resume_send_the_transaction_along(client, fake):
+    """Firefly 6.7 rejects a recurrence update without transactions (422)."""
+    seed(fake)
+    b = book(client)
+    rec_id = await b.create_recurring(
+        NewRecurring(
+            kind="expense",
+            description="gimnasio",
+            amount=Decimal("120"),
+            group="personal",
+            account_id="1",
+            account_name="BCP",
+            day=3,
+            first_date=date(2027, 1, 3),
+        )
+    )
+    tx_id = fake.recurrences[rec_id]["transactions"][0]["id"]
+    for action, active in (("pause", False), ("resume", True)):
+        await b.change_recurring(
+            RecurringChange(recurring_id=rec_id, title="gimnasio", action=action)
+        )
+        body = json.loads(fake.writes()[-1].content)
+        assert body == {"active": active, "transactions": [{"id": tx_id}]}
+        assert (await b.recurrences())[0].active is active
+    assert fake.recurrences[rec_id]["transactions"][0]["amount"] == "120"
+
+
+async def test_due_alerts_include_recurring_expenses(client, fake):
+    from headless_et.alerts.engine import FireflyDues
+
+    seed(fake)
+    await book(client).create_recurring(
+        NewRecurring(
+            kind="expense",
+            description="colegio",
+            amount=Decimal("850"),
+            group="familiar",
+            account_id="2",
+            account_name="Interbank Casa",
+            day=15,
+            first_date=date(2026, 12, 15),
+        )
+    )
+    [due] = await FireflyDues(client).upcoming(TODAY, 3)
+    assert (due.name, due.day, due.amount) == (
+        "colegio (de Interbank Casa)",
+        date(2026, 12, 15),
+        "S/ 850.00",
+    )
